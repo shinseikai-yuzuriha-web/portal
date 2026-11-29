@@ -1183,6 +1183,11 @@
   .tk-count { font-size: 13px; color: var(--muted); }
   #tkClearF.hidden { display: none; }
   @media (max-width: 600px) { .tk-sorts { gap: 6px; } .tk-sorts select { flex: 1 1 100%; } }
+  .tk-legend { margin: 0 0 8px; font-size: 13px; color: var(--muted); }
+  .tk-legend summary { cursor: pointer; width: max-content; padding: 2px 0; }
+  .tk-legend-body { display: flex; flex-direction: column; gap: 6px; margin: 6px 0 4px; padding: 10px 12px; background: var(--bg, #f6f7f9); border-radius: 8px; color: var(--text); }
+  .tk-legend-body > span { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .tk-legend-body .tk-chip { min-width: 6.5em; text-align: center; }
   .tk-list { list-style: none; margin: 0; padding: 0; }
   .tk-list li { display: flex; gap: 10px; align-items: flex-start; padding: 10px 4px; border-bottom: 1px solid var(--line); }
   .tk-list li:last-child { border-bottom: 0; }
@@ -1269,6 +1274,17 @@
       <span class="tk-count" id="tkCount"></span>
       <button class="small" id="tkClearF" type="button">条件を戻す</button>
     </div>
+    <details class="tk-legend" id="tkLegend">
+      <summary>色の見方</summary>
+      <div class="tk-legend-body">
+        <span><span class="tk-chip late">期限切れ</span> 期限を過ぎて まだ終わっていない</span>
+        <span><span class="tk-chip today">今日まで</span> 期限が今日</span>
+        <span><span class="tk-chip">期限</span> 期限が明日以降</span>
+        <span><span class="tk-chip mark">新しい依頼</span> 頼まれて まだ開いていない</span>
+        <span><span class="tk-chip mark">新しい報告</span> 相手が状態を変えた・連絡を書いた（開くと消える）</span>
+        <span><span class="tk-chip prog">進行中</span> 担当者が「進行中」にした</span>
+      </div>
+    </details>
     <ul class="tk-list" id="tkList"></ul>
     <p class="hint" id="tkNote"></p>
   </div>
@@ -1457,6 +1473,8 @@
   $('tkQ').addEventListener('input', render);
   $('tkShowDone').addEventListener('change', render);
   ['tkDueF', 'tkStatF', 'tkSort'].forEach(function (id) { $(id).addEventListener('change', render); });
+  try { if (localStorage.getItem('tkLegend') === '1') $('tkLegend').open = true; } catch (e) {}
+  $('tkLegend').addEventListener('toggle', function () { try { localStorage.setItem('tkLegend', this.open ? '1' : '0'); } catch (e) {} });
   $('tkClearF').addEventListener('click', function () { $('tkDueF').value = ''; $('tkStatF').value = ''; $('tkSort').value = 'due'; $('tkQ').value = ''; render(); });
   $('tkList').addEventListener('change', function (e) {
     var c = e.target.closest('[data-done]'); if (!c) return;
