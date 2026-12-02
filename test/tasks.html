@@ -1659,7 +1659,9 @@
       '<label for="uMm">Mattermost のユーザー名（@ は付けない・任意）</label><input type="text" id="uMm" autocapitalize="off" placeholder="例：kasuga">' +
       '<label for="uTaskVis">この人のタスクの、いつもの公開先</label><select id="uTaskVis" style="width:100%;padding:10px;border:1px solid var(--line);border-radius:6px;font:inherit">' +
       '<option value="self">担当者と頼んだ人だけ</option><option value="cats">カテゴリの人にも見せる</option></select>' +
-      '<div class="checks hidden" id="uTaskCats"></div><p class="hint" style="margin:4px 0 0">新しいタスクを登録するときの初期値です（例：事務長のタスクは事務部門の人に見せる）。タスクごとに変えられます。</p>';
+      '<div class="checks hidden" id="uTaskCats"></div><p class="hint" style="margin:4px 0 0">新しいタスクを登録するときの初期値です（例：事務長のタスクは事務部門の人に見せる）。タスクごとに変えられます。</p>' +
+      '<label style="margin-top:10px">この人が、いつもタスクを見られる人</label><div class="checks" id="uSeeOf"></div>' +
+      '<p class="hint" style="margin:4px 0 0">チェックした人が担当か頼んだ人のタスクは、公開先に関係なく全部見えます（例：事務長に照屋さんをチェック）。お互いに見るときは、相手の方にもチェックします。</p>';
     msg.parentNode.insertBefore(box, msg);
     $('uTaskVis').addEventListener('change', function () { $('uTaskCats').classList.toggle('hidden', this.value !== 'cats'); });
   })();
@@ -1674,6 +1676,10 @@
     $('uTaskCats').innerHTML = state.cats.map(function (c) {
       return '<label><input type="checkbox" value="' + esc(c.id) + '"' + (sel.indexOf(c.id) >= 0 ? ' checked' : '') + '> ' + esc(c.name) + '</label>'; }).join('') || '<span class="hint">カテゴリがありません</span>';
     $('uTaskCats').classList.toggle('hidden', $('uTaskVis').value !== 'cats');
+    var seeOf = ((u && u.seeTasksOf) || []).map(function (x) { return String(x).toLowerCase(); });
+    var others = (state.users || []).filter(function (x) { return !u || x.id.toLowerCase() !== u.id.toLowerCase(); });
+    $('uSeeOf').innerHTML = others.map(function (x) {
+      return '<label><input type="checkbox" value="' + esc(x.id) + '"' + (seeOf.indexOf(x.id.toLowerCase()) >= 0 ? ' checked' : '') + '> ' + esc(x.name) + '</label>'; }).join('') || '<span class="hint">ほかのユーザーがいません</span>';
   };
   window.saveUser = function () {
     var u = state.editingUser;
@@ -1686,7 +1692,8 @@
       canAssignTasks: $('uCanAssign').checked,
       mmUsername: $('uMm').value.trim(),
       taskVis: $('uTaskVis').value,
-      taskVisCats: Array.prototype.map.call(document.querySelectorAll('#uTaskCats input:checked'), function (c) { return c.value; })
+      taskVisCats: Array.prototype.map.call(document.querySelectorAll('#uTaskCats input:checked'), function (c) { return c.value; }),
+      seeTasksOf: Array.prototype.map.call(document.querySelectorAll('#uSeeOf input:checked'), function (c) { return c.value; })
     };
     call('apiSaveUser', [state.token, data, !u], function (res) {
       closeDialog('userDialog');
@@ -1704,6 +1711,10 @@
       if (!rows[i] || !rows[i].children[1]) return;
       if (u.seeAllTasks) rows[i].children[1].insertAdjacentHTML('beforeend', ' <span class="tag admin">全タスク閲覧</span>');
       if (u.canAssignTasks && u.role !== ROLE_ADMIN) rows[i].children[1].insertAdjacentHTML('beforeend', ' <span class="tag">依頼できる</span>');
+      (u.seeTasksOf || []).forEach(function (id) {
+        var o = state.users.filter(function (x) { return x.id.toLowerCase() === String(id).toLowerCase(); })[0];
+        if (o) rows[i].children[1].insertAdjacentHTML('beforeend', ' <span class="tag">' + esc(o.name) + 'さんのタスクが見える</span>');
+      });
     });
   };
 })();
