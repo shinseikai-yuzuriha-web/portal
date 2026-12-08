@@ -5,8 +5,8 @@
 <title>真成会ポータル</title>
 <script>
   // ===== ここに Supabase の2つを貼る（Project Settings → API） ===================
-  var SUPABASE_URL = "https://wotcffijcrgkqpyagble.supabase.co";          // Project URL
-  var SUPABASE_ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6IndvdGNmZmlqY3Jna3FweWFnYmxlIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTUwNDY0NTUsImV4cCI6MjExMDYyMjQ1NX0.p02cIYTKHrlFcAuGLoqN9tlKGPFBd093X536s9pdOKE";      // anon public（または Publishable）キー
+  var SUPABASE_URL = "https://lzkeaetpykhdrwwwspjy.supabase.co";          // Project URL
+  var SUPABASE_ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Imx6a2VhZXRweWtoZHJ3d3dzcGp5Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTQyNDM3MTgsImV4cCI6MjEwOTgxOTcxOH0.w_iThhR7s9ZF2R_Co3OIedwdQcsFGSb7WqX4TTTE0uM";      // anon public（または Publishable）キー
   // ※ service_role（Secret）キーは絶対に貼らないこと
   // ============================================================================
 
@@ -738,8 +738,10 @@
     <input type="text" id="uName">
     <label>役割</label>
     <div class="radio">
-      <label><input type="radio" name="uRole" value="一般" checked> 一般</label>
-      <label><input type="radio" name="uRole" value="管理者"> 管理者（理事長・事務長）</label>
+      <label><input type="radio" name="uRole" value="一般" checked> 一般<small>自分の申請・タスクだけ</small></label>
+      <label><input type="radio" name="uRole" value="管理者"> 管理者<small>部署の上長。同じカテゴリの人の申請を見て承認する</small></label>
+      <label><input type="radio" name="uRole" value="理事"> 理事<small>全部の申請を見て承認・CSV・ユーザー管理・様式の設定</small></label>
+      <label><input type="radio" name="uRole" value="システム"> システム<small>ユーザー管理と様式の設定だけ（申請の中身は見ない）</small></label>
     </div>
     <label>カテゴリ（複数選べます）</label>
     <div class="checks" id="uCats"></div>
@@ -899,7 +901,7 @@
   function setMe(me) {
     state.me = me;
     $('whoami').textContent = me.name + '（' + me.role + '）';
-    $('adminBtn').classList.toggle('hidden', me.role !== ROLE_ADMIN);
+    $('adminBtn').classList.toggle('hidden', !(me.role === '理事' || me.role === 'システム'));
   }
 
   function logout() {
@@ -963,7 +965,7 @@
     $('userRows').innerHTML = rows.map(function (u) {
       var isMe = u.id === state.me.id;
       var stopped = u.status === '停止';
-      var cats = u.role === ROLE_ADMIN ? '<span class="tag admin">すべて</span>'
+      var cats = (u.role === '理事' || u.role === 'システム') ? '<span class="tag admin">すべて</span>'
         : (u.cats.length ? u.cats.map(function (c) { return '<span class="tag">' + esc(catName(c)) + '</span>'; }).join('') : '<span class="hint">なし</span>');
       return '<tr>' +
         '<td>' + esc(u.id) + '</td>' +
@@ -1159,6 +1161,87 @@
 
   showView('login');
 </script>
+<!-- ユーザー管理の追加（Supabase 版だけ。build.py が全部の画面に入れる）2026-12-07
+     役割4つ（理事・管理者・システム・一般）、役職（承認の流れに使う）、Mattermost のユーザー名
+     ほかの部品（tasks.html など）は window.userExtra に「保存するときに足す値」を返す関数を足す -->
+<style>
+  .tag.riji { background: #eef0ff; color: #3d3fb8; }
+  .tag.kanri { background: #e9f7ef; color: #1e7a45; }
+  .tag.sys { background: #fff4e0; color: #8a5a00; }
+  .tag.post { background: #f3f4f6; color: #333; }
+  #userDialog .radio label small { display: block; color: var(--muted); font-size: 11px; margin-left: 24px; }
+</style>
+<script>
+(function () {
+  var ROLE_TAG = { '理事': 'riji', '管理者': 'kanri', 'システム': 'sys' };
+  window.userExtra = window.userExtra || [];
+  state.posts = [];
+
+  // 管理画面のデータを読むとき、役職の一覧も受け取る
+  window.loadAdmin = function (cb) {
+    call('apiAdminData', [state.token], function (res) {
+      state.users = res.users; state.cats = res.categories; state.posts = res.posts || []; state.meRole = res.meRole || state.me.role;
+      renderUsers(); renderCats();
+      if (cb) cb();
+    });
+  };
+
+  // ユーザー編集に「役職」と「Mattermost のユーザー名」を足す
+  (function () {
+    var msg = $('userMsg');
+    var box = document.createElement('div');
+    box.id = 'uExtBox';
+    box.innerHTML = '<label>役職（承認の流れに使う・付けられるのは理事だけ）</label><div class="checks" id="uPosts"></div>' +
+      '<label for="uMm">Mattermost のユーザー名（@ は付けない・任意。申請・タスクのお知らせに使う）</label><input type="text" id="uMm" autocapitalize="off" placeholder="例：kasuga">';
+    msg.parentNode.insertBefore(box, msg);
+  })();
+  var prevOpen = window.openUserDialog;
+  window.openUserDialog = function (u) {
+    prevOpen(u);
+    var riji = state.me.role === '理事';
+    // システムの人は、理事にする・理事から外す・役職を変えることはできない
+    document.querySelectorAll('input[name=uRole]').forEach(function (r) {
+      r.disabled = !riji && (r.value === '理事' || (u && u.role === '理事'));
+    });
+    var mine = (u && u.posts) || [];
+    $('uPosts').innerHTML = (state.posts || []).map(function (p) {
+      return '<label><input type="checkbox" value="' + esc(p) + '"' + (mine.indexOf(p) >= 0 ? ' checked' : '') + (riji ? '' : ' disabled') + '> ' + esc(p) + '</label>';
+    }).join('') || '<span class="hint">役職がありません（申請の「様式の設定」で作れます）</span>';
+    $('uMm').value = (u && u.mmUsername) || '';
+  };
+  window.saveUser = function () {
+    var u = state.editingUser;
+    var data = {
+      id: $('uId').value.trim(),
+      name: $('uName').value.trim(),
+      role: document.querySelector('input[name=uRole]:checked').value,
+      cats: Array.prototype.map.call(document.querySelectorAll('#uCats input:checked'), function (c) { return c.value; }),
+      mmUsername: $('uMm').value.trim()
+    };
+    if (state.me.role === '理事') data.posts = Array.prototype.map.call(document.querySelectorAll('#uPosts input:checked'), function (c) { return c.value; });
+    window.userExtra.forEach(function (f) { var x = f(); for (var k in x) data[k] = x[k]; });
+    call('apiSaveUser', [state.token, data, !u], function (res) {
+      closeDialog('userDialog');
+      if (res.tempPassword) showTempPw(data, res.tempPassword);
+      loadAdmin();
+    }, 'userMsg');
+  };
+  // ユーザー一覧：役割の色分けと役職
+  var prevRender = window.renderUsers;
+  window.renderUsers = function () {
+    prevRender();
+    var q = $('userFilter').value.trim().toLowerCase();
+    var list = state.users.filter(function (u) { return !q || u.id.toLowerCase().indexOf(q) >= 0 || u.name.toLowerCase().indexOf(q) >= 0; });
+    var rows = document.querySelectorAll('#userRows tr');
+    list.forEach(function (u, i) {
+      if (!rows[i] || !rows[i].children[2]) return;
+      rows[i].children[2].innerHTML = ROLE_TAG[u.role] ? '<span class="tag ' + ROLE_TAG[u.role] + '">' + esc(u.role) + '</span>' : esc(u.role);
+      (u.posts || []).forEach(function (p) { rows[i].children[2].insertAdjacentHTML('beforeend', ' <span class="tag post">' + esc(p) + '</span>'); });
+    });
+  };
+})();
+</script>
+
 <!-- 申請・承認の画面。index.html の最後の </script> と </body> の間で <?!= include_('shinsei') ?> により読み込まれます -->
 <style>
   #view-shinsei { max-width: 960px; margin: 0 auto; padding: 0 16px 48px; }
@@ -1193,6 +1276,19 @@
   .sh-form .sh-radios input { width: 18px; height: 18px; margin: 0; accent-color: var(--primary); flex: none; }
   .sh-bad .sh-radios { outline: 1px solid var(--danger); outline-offset: 2px; border-radius: 4px; }
   .sh-help { color: var(--muted); font-size: 12px; margin: 4px 0 0; white-space: pre-line; }
+  /* 承認の流れ（2026-12-07） */
+  .sh-flow { display: flex; flex-wrap: wrap; align-items: stretch; gap: 4px; margin: 10px 0 4px; padding: 0; list-style: none; }
+  .sh-flow li { display: flex; flex-direction: column; min-width: 96px; padding: 6px 10px; border: 1px solid var(--line); border-radius: 8px; background: #fff; font-size: 12px; }
+  .sh-flow li b { font-size: 13px; }
+  .sh-flow li small { color: var(--muted); }
+  .sh-flow li.done { border-color: #a6d8b4; background: #f1faf3; }
+  .sh-flow li.skip { opacity: .6; border-style: dashed; }
+  .sh-flow li.now { border: 2px solid var(--primary); background: #f5f6ff; }
+  .sh-flow li.ng { border-color: #f3b1a8; background: #fff4f2; }
+  .sh-flow .sh-arrow { align-self: center; color: var(--muted); border: 0; background: none; min-width: 0; padding: 0 2px; }
+  .sh-flowline { color: var(--muted); font-size: 12px; margin: 2px 0 0; }
+  .sh-steps .sh-step { display: flex; align-items: center; gap: 6px; margin: 6px 0; }
+  .sh-steps .sh-step select { flex: 1; }
   .sh-cond { color: var(--muted); font-size: 11px; font-weight: normal; margin-left: 6px; }
   .sh-form .sh-sect .sh-help { font-weight: normal; letter-spacing: 0; }
   .sh-rows dt.sh-rh { grid-column: 1 / -1; color: var(--text); font-weight: bold; font-size: 13px; padding-top: 14px; }
@@ -1279,7 +1375,7 @@
     <!-- 新規申請 -->
     <div id="shPane-new">
       <div id="shPick">
-        <p class="hint">申請の種類を選んでください。提出した申請は、本人と管理者（理事長・事務長）だけが見られます。</p>
+        <p class="hint">申請の種類を選んでください。提出した申請は、本人と、承認する人（所属の管理者・事務長・理事長など）が見られます。</p>
         <div class="grid sh-types" id="shTypes"></div>
       </div>
       <div id="shForm" class="hidden"></div>
@@ -1291,13 +1387,13 @@
       <ul class="sh-list" id="shMine"></ul>
     </div>
 
-    <!-- 承認待ち（管理者） -->
+    <!-- 承認待ち（自分が判定する申請） -->
     <div id="shPane-pending" class="hidden">
       <div class="sh-summary" id="shSummary"></div>
       <ul class="sh-list" id="shPending"></ul>
     </div>
 
-    <!-- 全申請（管理者） -->
+    <!-- 全申請（理事）／見られる申請（管理者・役職の人） -->
     <div id="shPane-all" class="hidden">
       <div class="sh-tools">
         <select id="shFltType" aria-label="種類"></select>
@@ -1310,7 +1406,7 @@
       <ul class="sh-list" id="shAll"></ul>
     </div>
 
-    <!-- 様式の設定（管理者） -->
+    <!-- 様式の設定（理事・システム） -->
     <div id="shPane-forms" class="hidden">
       <div class="sh-ed" id="shEd"></div>
     </div>
@@ -1383,7 +1479,7 @@
       var home = $('view-home');
       home.insertBefore(card, home.firstChild);
     }
-    var admin = state.me.role === ROLE_ADMIN;
+    var admin = state.me.role === '理事' || state.me.role === '管理者' || !!(state.me.posts && state.me.posts.length);
     card.innerHTML = '<div class="sh-homecard"><div class="sh-kanji">申</div><div class="sh-mid"><b>申請・届出</b><br><span class="hint">' +
       (admin ? '休暇申請・出張報告などの提出と、届いた申請の承認' : '休暇申請・出張報告などをこの画面から提出できます') +
       '</span></div><span id="shHomeBadge"></span><button class="primary" id="shHomeOpen">申請画面を開く</button></div>';
@@ -1430,13 +1526,16 @@
     });
   }
   function sortRecs(a) { return a.sort(function (x, y) { return y.sortKey - x.sortKey; }); }
-  function isAdmin() { return !!(S.cfg && S.cfg.isApprover); }
-  function pendingRecs() { return S.all.filter(function (r) { return r.status === '承認待ち'; }).reverse(); }
+  function isAdmin() { return !!(S.cfg && S.cfg.isApprover); }     // 承認する人（理事・管理者・役職の人）
+  function canForms() { return !!(S.cfg && S.cfg.canForms); }     // 様式の設定（理事・システム）
+  /** 自分が今判定する申請（古い順） */
+  function pendingRecs() { return S.all.filter(function (r) { return r.canAct; }).reverse(); }
 
   // ---- タブ ----
   function tabDefs() {
     var t = [['new', '新規申請'], ['mine', '自分の申請']];
-    if (isAdmin()) t.push(['pending', '承認待ち'], ['all', '全申請'], ['forms', '様式の設定']);
+    if (isAdmin()) t.push(['pending', '承認待ち'], ['all', S.cfg.seeAll ? '全申請' : '見られる申請']);
+    if (canForms()) t.push(['forms', '様式の設定']);
     return t;
   }
   function renderTabs() {
@@ -1600,7 +1699,8 @@
       (F.resubmitOf ? '<br><span class="sh-no">' + esc(F.resubmitOf) + ' の再申請</span>' : '') + '</div><span class="spacer"></span>' +
 '</div>';
     if (F.step === 'edit') {
-      box.innerHTML = head + '<p class="sh-note">患者様・利用者様のお名前は書かないでください（必要なときはIDで記入）。</p>' +
+      box.innerHTML = head + (t.flowLabels && t.flowLabels.length ? '<p class="sh-flowline">承認の流れ：' + t.flowLabels.map(esc).join(' → ') + '</p>' : '') +
+        '<p class="sh-note">患者様・利用者様のお名前は書かないでください（必要なときはIDで記入）。</p>' +
         '<form class="sh-form" id="shTheForm" novalidate><div class="sh-grid"><div class="sh-sect">申請者　' + esc(S.cfg.myName) + '</div>' +
         S.cfg.common.map(function (f) { return fieldHTML(f, F.values[f.k]); }).join('') +
         (t.fields.length && t.fields[0].type === 'head' ? '' : '<div class="sh-sect">' + esc(t.label) + 'の内容</div>') +
@@ -1616,7 +1716,7 @@
         (S.busy ? '提出中…' : 'この内容で提出') + '</button></div><div class="msg" id="shSubmitMsg"></div>';
     } else {
       box.innerHTML = head + '<div class="sh-done"><p style="margin:0">提出しました。申請番号</p><span class="sh-no">' + esc(F.no) + '</span>' +
-        '<p class="hint" style="margin:0">管理者が確認すると「自分の申請」で状況が変わります。</p>' +
+        '<p class="hint" style="margin:0">承認する人に Mattermost でお知らせしました。確認が進むと「自分の申請」で状況が変わります。</p>' +
         '<div class="sh-actions" style="justify-content:center"><button data-act="another">別の申請を作成</button><button class="primary" data-act="mine">自分の申請を見る</button></div></div>';
     }
   }
@@ -1775,37 +1875,50 @@
     if (!r) { closeDlg(); return; }
     var cmt = $('shComment') ? $('shComment').value : '';
     var dec = r.status === '承認待ち'
-      ? '<div class="sh-decision"><p><span class="sh-st pending">承認待ち</span>　<span class="hint">管理者の確認を待っています</span></p></div>'
+      ? '<div class="sh-decision"><p><span class="sh-st pending">承認待ち</span>　<span class="hint">' + esc(r.waitingFor || '承認する人') + 'の確認を待っています</span></p></div>'
       : '<div class="sh-decision"><div class="sh-stamp ' + STATUS_CLASS[r.status] + '"><b>' + esc(STAMP[r.status] || '') + '</b><small>' + esc(r.decidedAt.slice(0, 10)) +
         '</small><i>' + esc(r.deciderName) + '</i></div><div><p><span class="sh-st ' + STATUS_CLASS[r.status] + '">' + esc(r.status) + '</span></p>' +
-        '<p class="hint" style="margin-top:4px">' + esc(r.decidedAt) + '　判定：' + esc(r.deciderName) + '</p>' +
-        (r.comment ? '<p style="margin-top:6px;white-space:pre-wrap">' + esc(r.comment) + '</p>' : '') + '</div></div>';
-    var judge = '';
-    if (isAdmin()) {
-      var self = r.applicantId.toLowerCase() === S.cfg.myId.toLowerCase();
-      if (r.status === '承認待ち' && self) {
-        judge = '<div class="sh-judge"><p class="hint">ご自身の申請は判定できません。もう1人の管理者が判定します。</p></div>';
-      } else if (r.status === '承認待ち') {
-        var c = S.confirm;
-        judge = '<div class="sh-judge"><label for="shComment" style="color:var(--text);font-weight:bold">コメント（差し戻し・却下は必須）</label>' +
-          '<textarea id="shComment" placeholder="例：日付を確認のうえ再申請してください">' + esc(cmt) + '</textarea>' +
-          (c ? '<p>「' + esc(c.label) + '」で確定します。よろしいですか？</p><div class="row"><button data-act="cancel">やめる</button><button class="' +
-            (c.key === 'approved' ? 'sh-ok' : 'primary') + '" data-act="do"' + (S.busy ? ' disabled' : '') + '>' + (S.busy ? '保存中…' : esc(c.label) + 'する') + '</button></div>'
-             : '<div class="row" style="margin-top:8px"><button data-j="rejected">却下</button><button data-j="returned">差し戻し</button><button class="sh-ok" data-j="approved">承認する</button></div>') +
-          '<div class="msg" id="shJudgeMsg"></div></div>';
-      } else {
-        judge = '<div class="sh-judge">' + (S.confirm && S.confirm.key === 'undo'
-          ? '<p>判定を取り消して「承認待ち」に戻します。</p><div class="row"><button data-act="cancel">やめる</button><button class="primary" data-act="undo">取り消す</button></div>'
-          : '<div class="row"><button data-act="askundo">判定を取り消す</button></div>') + '<div class="msg" id="shJudgeMsg"></div></div>';
-      }
-    } else if (r.status === '差し戻し') {
-      judge = '<div class="sh-judge"><button class="primary full" data-act="resubmit">内容を直して再申請</button></div>';
+        '<p class="hint" style="margin-top:4px">' + esc(r.decidedAt) + '　' + (r.status === '承認' ? '最後の承認' : '判定') + '：' + esc(r.deciderName) + '</p>' +
+        (r.comment && r.status !== '承認' ? '<p style="margin-top:6px;white-space:pre-wrap">' + esc(r.comment) + '</p>' : '') + '</div></div>';
+    dec += flowHTML(r);
+    var judge = '', self = r.applicantId.toLowerCase() === S.cfg.myId.toLowerCase();
+    if (r.canAct) {
+      var c = S.confirm;
+      judge = '<div class="sh-judge"><p class="hint" style="margin:0 0 6px">' + esc(r.waitingFor) + 'として判定します。承認すると次の段へ進み、最後の段の承認で完了します。</p>' +
+        '<label for="shComment" style="color:var(--text);font-weight:bold">コメント（差し戻し・却下は必須）</label>' +
+        '<textarea id="shComment" placeholder="例：日付を確認のうえ再申請してください">' + esc(cmt) + '</textarea>' +
+        (c && c.key !== 'undo' ? '<p>「' + esc(c.label) + '」で確定します。よろしいですか？</p><div class="row"><button data-act="cancel">やめる</button><button class="' +
+          (c.key === 'approved' ? 'sh-ok' : 'primary') + '" data-act="do"' + (S.busy ? ' disabled' : '') + '>' + (S.busy ? '保存中…' : esc(c.label) + 'する') + '</button></div>'
+           : '<div class="row" style="margin-top:8px"><button data-j="rejected">却下</button><button data-j="returned">差し戻し</button><button class="sh-ok" data-j="approved">承認する</button></div>') +
+        '<div class="msg" id="shJudgeMsg"></div></div>';
+    } else if (r.status === '承認待ち' && self && isAdmin()) {
+      judge = '<div class="sh-judge"><p class="hint">ご自身の申請は判定できません。承認の流れの人が判定します。</p></div>';
+    }
+    if (r.canUndo) {
+      judge += '<div class="sh-judge">' + (S.confirm && S.confirm.key === 'undo'
+        ? '<p>最後の判定を取り消して、その段の「承認待ち」に戻します。</p><div class="row"><button data-act="cancel">やめる</button><button class="primary" data-act="undo">取り消す</button></div>'
+        : '<div class="row"><button data-act="askundo">最後の判定を取り消す</button></div>') + (r.canAct ? '' : '<div class="msg" id="shJudgeMsg"></div>') + '</div>';
+    }
+    if (self && r.status === '差し戻し') {
+      judge += '<div class="sh-judge"><button class="primary full" data-act="resubmit">内容を直して再申請</button></div>';
     }
     $('shDialogBody').innerHTML = '<div class="row"><span class="sh-kanji">' + esc(r.ch) + '</span><div><b style="font-size:17px">' + esc(r.typeLabel) +
       '</b><br><span class="sh-no">' + esc(r.no) + '</span></div><span class="spacer"></span><button class="small" data-act="close">閉じる</button></div>' +
       dec + (r.changed ? '<p class="sh-note">判定のあとに申請内容がシート上で変更されています。内容を確認してください。</p>' : '') +
       '<dl class="sh-rows"><dt>申請者</dt><dd>' + esc(r.applicantName) + '</dd><dt>提出日時</dt><dd>' + esc(r.submittedAt) + '</dd>' +
       (r.resubmitOf ? '<dt>再申請元</dt><dd class="sh-no">' + esc(r.resubmitOf) + '</dd>' : '') + rowsHTML(r.defs, r.fields, r.range) + '</dl>' + judge;
+  }
+  /** 承認の流れ：各段の名前と結果 */
+  function flowHTML(r) {
+    var st = r.steps || [];
+    if (!st.length) return '';
+    return '<ol class="sh-flow" aria-label="承認の流れ">' + st.map(function (x, i) {
+      var cls = x.current ? 'now' : x.act === '承認' ? 'done' : x.act === '省略' ? 'skip' : (x.act === '差し戻し' || x.act === '却下') ? 'ng' : '';
+      var sub = x.current ? '確認待ち' : x.act === '省略' ? x.reason || '省略' : x.act ? x.act + '　' + x.name + (x.dairi ? '（代理）' : '') : '—';
+      return (i ? '<li class="sh-arrow" aria-hidden="true">→</li>' : '') + '<li class="' + cls + '"><b>' + esc(x.label) + '</b><small>' + esc(sub) + '</small>' +
+        (x.act && x.act !== '省略' && x.at ? '<small>' + esc(x.at) + '</small>' : '') +
+        (x.comment && x.act === '承認' ? '<small style="white-space:pre-wrap;color:var(--text)">' + esc(x.comment) + '</small>' : '') + '</li>';
+    }).join('') + '</ol>';
   }
   $('shDialog').addEventListener('click', function (e) {
     if (e.target.id === 'shDialog') { closeDlg(); return; }
@@ -1833,7 +1946,7 @@
         function (m) { S.confirm = null; renderDialog(); setMsg('shJudgeMsg', m); });
     }
     if (a === 'resubmit') {
-      if (!S.typeMap[r.typeId]) { alertBox('この申請の種類は今は受け付けていないため、再申請できません。管理者に相談してください。'); return; }
+      if (!S.typeMap[r.typeId]) { alertBox('この申請の種類は今は受け付けていないため、再申請できません。事務長に相談してください。'); return; }
       closeDlg();
       openTab('new');
       openForm(r.typeId, JSON.parse(JSON.stringify(r.fields)), r.no);
@@ -1844,10 +1957,11 @@
   $('shCsv').addEventListener('click', function () {
     var recs = filtered();
     var q = function (v) { return '"' + String(v == null ? '' : v).replace(/"/g, '""') + '"'; };
-    var head = ['申請番号', '種類', '申請者ID', '申請者', '所属部署', '職種', '提出日時', '状況', '判定者', '判定日時', 'コメント', '再申請元', '内容'];
+    var head = ['申請番号', '種類', '申請者ID', '申請者', '所属部署', '職種', '提出日時', '状況', '判定者', '判定日時', 'コメント', '再申請元', '承認の経過', '内容'];
     var lines = recs.map(function (r) {
       var body = (r.defs || []).filter(function (f) { return !FIXED[f.k] && f.type !== 'head' && r.fields[f.k] !== '' && r.fields[f.k] != null; }).map(function (f) { return f.label + '：' + showVal(f, r.fields[f.k]); }).join(' ／ ');
-      return [r.no, r.typeLabel, r.applicantId, r.applicantName, r.dept, r.job, r.submittedAt, r.status, r.deciderName, r.decidedAt, r.comment, r.resubmitOf, body].map(q).join(',');
+      var flow = (r.steps || []).map(function (x) { return x.label + '：' + (x.act ? x.act + (x.name ? '（' + x.name + (x.dairi ? '・代理' : '') + '）' : '') : x.current ? '確認待ち' : '—'); }).join(' → ');
+      return [r.no, r.typeLabel, r.applicantId, r.applicantName, r.dept, r.job, r.submittedAt, r.status, r.deciderName, r.decidedAt, r.comment, r.resubmitOf, flow, body].map(q).join(',');
     });
     var d = new Date();
     var blob = new Blob(['﻿' + [head.map(q).join(',')].concat(lines).join('\r\n')], { type: 'text/csv' });
@@ -1863,9 +1977,17 @@
   function loadForms() {
     $('shEd').innerHTML = '<p class="hint">読み込み中…</p>';
     call('apiShinseiForms', [state.token], function (res) {
-      S.forms = res.forms; S.cats = res.categories || []; S.formsDirty = false; S.editId = null;
+      S.forms = res.forms; S.cats = res.categories || []; S.posts = (res.posts || []).slice(); S.formsDirty = false; S.editId = null;
       renderTabs(); renderEditor();
     });
+  }
+  /** 承認の段の名前 */
+  function stepName(x) { return x.kind === 'mgr' ? '所属の管理者' : x.kind === 'riji' ? '理事' : x.post; }
+  function stepVal(x) { return x.kind === 'post' ? 'post:' + x.post : x.kind; }
+  function stepOpts(sel) {
+    var o = [['mgr', '所属の管理者（申請した人と同じカテゴリの、役割「管理者」の人）'], ['riji', '理事（役割「理事」のだれか）']]
+      .concat((S.posts || []).filter(String).map(function (p) { return ['post:' + p, '役職：' + p]; }));
+    return o.map(function (x) { return '<option value="' + esc(x[0]) + '"' + (x[0] === sel ? ' selected' : '') + '>' + esc(x[1]) + '</option>'; }).join('');
   }
   function edType() { for (var i = 0; i < S.forms.types.length; i++) if (S.forms.types[i].id === S.editId) return S.forms.types[i]; return null; }
   function dirty() { if ($('shFormsMsg')) setMsg('shFormsMsg', ''); if (!S.formsDirty) { S.formsDirty = true; renderTabs(); } var d = $('shDirtyNote'); if (d) d.textContent = '保存していない変更があります'; var s = $('shSaveForms'); if (s) s.disabled = false; }
@@ -1890,6 +2012,7 @@
         return '<div class="sh-trow"><span class="sh-kanji' + (t.show ? '' : ' off') + '">' + esc(t.ch) + '</span><div class="sh-mid"><b>' + esc(t.label) + '</b> ' +
           '<span class="sh-st ' + (t.show ? 'on' : 'off') + '">' + (t.show ? '表示中' : '表示しない') + '</span><span class="sh-sub">' +
           (t.cats && t.cats.length ? '対象：' + esc(catNames(t.cats)) : '対象：全員') + '・項目 ' + t.fields.length + ' 個' +
+          '・承認：' + esc((t.flow || []).map(stepName).join('→') || 'なし') +
           (t.desc ? '・' + esc(t.desc) : '') + '</span></div><div class="sh-btns">' +
           '<button class="small" data-ed="tup" data-i="' + i + '"' + (i === 0 ? ' disabled' : '') + ' aria-label="上へ">↑</button>' +
           '<button class="small" data-ed="tdown" data-i="' + i + '"' + (i === types.length - 1 ? ' disabled' : '') + ' aria-label="下へ">↓</button>' +
@@ -1897,6 +2020,9 @@
           '<button class="small" data-ed="edit" data-i="' + i + '">項目を編集</button></div></div>';
       }).join('') : '<p class="hint">申請の種類がありません。</p>') +
       '</div><button data-ed="tadd">＋ 新しい申請の種類</button>' +
+      '<h3>役職</h3><div class="sh-box"><label for="shEdPosts">承認の流れに使う役職（1行に1つ）</label>' +
+        '<textarea id="shEdPosts" data-posts="1" rows="4">' + esc((S.posts || []).join('\n')) + '</textarea>' +
+        '<p class="hint" style="margin:4px 0 0">役職は「管理」→「ユーザー」の編集で人に付けます（付けられるのは理事だけ）。承認の流れで使っている役職は消せません。</p></div>' +
       '<h3>どの申請にも付く項目</h3><div class="sh-box"><div class="sh-pair">' +
         '<div><label for="shEdDeptLabel">1つ目の項目名</label><input type="text" id="shEdDeptLabel" data-c="dept.label" value="' + esc(deptField().label) + '"></div>' +
         '<div><label for="shEdDeptPh">入力例</label><input type="text" id="shEdDeptPh" data-c="dept.ph" value="' + esc(deptField().ph || '') + '"></div></div>' +
@@ -1928,9 +2054,17 @@
               return '<label><input type="checkbox" data-tc="' + esc(c.id) + '"' + ((t.cats || []).indexOf(c.id) >= 0 ? ' checked' : '') + '> ' + esc(c.name) + '</label>'; }).join('') + '</div>'
             : '<p class="sh-note" style="margin:8px 0 0">カテゴリがまだありません。</p>') +
             '<p class="sh-err' + (t.cats && t.cats.length ? ' hidden' : '') + '" id="shAudWarn" style="margin-top:6px">カテゴリを1つ以上選んでください。選ばないまま保存すると全員に表示されます。</p>' +
-            '<p class="hint" style="margin:8px 0 0">カテゴリは上の「管理」→「カテゴリ」で作り、「ユーザー」で職員に付けます（例：「医師」カテゴリを作って医師に付ける）。資料フォルダは設定しなくてもかまいません。管理者（理事長・事務長）には、ここの設定にかかわらず全部表示されます。</p>'
+            '<p class="hint" style="margin:8px 0 0">カテゴリは上の「管理」→「カテゴリ」で作り、「ユーザー」で職員に付けます（例：「医師」カテゴリを作って医師に付ける）。資料フォルダは設定しなくてもかまいません。理事には、ここの設定にかかわらず全部表示されます。</p>'
           : '') +
       '</div>' +
+      '<h3>承認の流れ</h3><div class="sh-box sh-steps"><p class="hint" style="margin:0">上から順に承認します。最後の段が承認すると完了です。承認できる人がいない段（申請した本人だけ・該当者なし）は自動で飛ばします。理事はどの段でも代わりに判定できます。</p>' +
+        (t.flow || []).map(function (x, i) {
+          return '<div class="sh-step"><b>' + (i + 1) + '</b><select data-st="' + i + '" aria-label="' + (i + 1) + '段目">' + stepOpts(stepVal(x)) + '</select>' +
+            '<button class="small" data-ed="sup" data-i="' + i + '"' + (i === 0 ? ' disabled' : '') + ' aria-label="上へ">↑</button>' +
+            '<button class="small" data-ed="sdown" data-i="' + i + '"' + (i === t.flow.length - 1 ? ' disabled' : '') + ' aria-label="下へ">↓</button>' +
+            '<button class="small danger" data-ed="sdel" data-i="' + i + '"' + (t.flow.length <= 1 ? ' disabled' : '') + '>削除</button></div>';
+        }).join('') +
+        ((t.flow || []).length < 6 ? '<button class="small" data-ed="sadd">＋ 段を足す</button>' : '') + '</div>' +
       '<h3>項目</h3>' + t.fields.map(function (f, i) {
         return '<div class="sh-field"><div class="sh-frow"><div><label for="shEdF' + i + 'L">項目名</label><input type="text" id="shEdF' + i + 'L" data-fi="' + i + '" data-p="label" maxlength="40" value="' + esc(f.label) + '"></div>' +
           '<div><label for="shEdF' + i + 'T">入力の形</label><select id="shEdF' + i + 'T" data-fi="' + i + '" data-p="type">' + Object.keys(KINDS).map(function (k) {
@@ -1983,7 +2117,14 @@
       f[parts[1]] = parts[1] === 'opts' ? el.value.split('\n') : el.value;
       dirty(); return;
     }
+    if (el.getAttribute('data-posts')) { S.posts = el.value.split('\n').map(function (x) { return x.trim(); }).filter(String); dirty(); return; }
     var t = edType(); if (!t) return;
+    var stI = el.getAttribute('data-st');
+    if (stI !== null) {
+      var v = el.value;
+      t.flow[+stI] = v.indexOf('post:') === 0 ? { kind: 'post', post: v.slice(5) } : { kind: v };
+      dirty(); return;
+    }
     var aud = el.getAttribute('data-aud'), tc = el.getAttribute('data-tc');
     if (aud && isChange) {
       if (aud === 'all') { t.cats = []; S.audOpen = null; } else { S.audOpen = t.id; }
@@ -2040,10 +2181,16 @@
         break;
       case 'tadd':
         var nt = { id: newKey('t'), label: '新しい申請', ch: '新', desc: '', show: false, range: null,
+          flow: (S.posts || []).indexOf('事務長') >= 0 && (S.posts || []).indexOf('理事長') >= 0
+            ? [{ kind: 'post', post: '事務長' }, { kind: 'post', post: '理事長' }] : [{ kind: 'riji' }],
           fields: [{ k: newKey('f'), label: '件名', type: 'text', req: true, wide: true, ph: '' }] };
         types.push(nt); S.editId = nt.id; dirty(); renderEditor(); window.scrollTo(0, 0);
         break;
       case 'back': S.editId = null; renderEditor(); window.scrollTo(0, 0); break;
+      case 'sup': move(t.flow, i, -1); dirty(); renderTypeEditor(); break;
+      case 'sdown': move(t.flow, i, 1); dirty(); renderTypeEditor(); break;
+      case 'sdel': t.flow.splice(i, 1); dirty(); renderTypeEditor(); break;
+      case 'sadd': t.flow.push({ kind: 'riji' }); dirty(); renderTypeEditor(); break;
       case 'fup': move(t.fields, i, -1); dirty(); renderTypeEditor(); break;
       case 'fdown': move(t.fields, i, 1); dirty(); renderTypeEditor(); break;
       case 'fdel':
@@ -2061,8 +2208,8 @@
         break;
       case 'save':
         b.disabled = true; b.textContent = '保存中…';
-        run('apiShinseiSaveForms', [state.token, S.forms], function (res) {
-          S.forms = res.forms; S.cats = res.categories || S.cats; S.formsDirty = false;
+        run('apiShinseiSaveForms', [state.token, Object.assign({}, S.forms, { posts: S.posts })], function (res) {
+          S.forms = res.forms; S.cats = res.categories || S.cats; S.posts = (res.posts || S.posts).slice(); S.formsDirty = false;
           if (S.editId && !edType()) S.editId = null;
           renderTabs(); renderEditor();
           setMsg('shFormsMsg', '保存しました。職員が申請画面を開き直すと反映されます。', 'info');
@@ -2094,14 +2241,14 @@
   })();
 </script>
 
-<!-- 申請だけ／タスクだけのシステムにする切り替え（build.py が shinsei と 【試し用】真成会 申請・届出 を入れる） -->
+<!-- 申請だけ／タスクだけのシステムにする切り替え（build.py が shinsei と 真成会 申請・届出 を入れる） -->
 <style>
   #loginTitle .lt-org { display: block; font-size: 13px; font-weight: 700; color: var(--muted); letter-spacing: .2em; margin-bottom: 10px; }
   #loginTitle .lt-app { display: block; font-size: 24px; font-weight: 800; letter-spacing: -.01em; }
 </style>
 <script>
   (function () {
-    var APP = 'shinsei', TITLE = '【試し用】真成会 申請・届出', NAME = '申請・届出';
+    var APP = 'shinsei', TITLE = '真成会 申請・届出', NAME = '申請・届出';
     document.title = TITLE;
     $('appTitle').textContent = TITLE;
     // ログインの見出し：「真成会」を小さく上に、「〇〇ログイン」を大きく（2026-11-13 A案）
@@ -2121,111 +2268,18 @@
   })();
 </script>
 
-<!-- 試し用の画面だけに入れる（build.py が dist-test/ にだけ入れる。本番の dist/ には入らない）2026-11-19
-     役割ボタンで、ID・パスワードを入れずにその人として入る。中身は test_seed.sql で作った試し用の人の ID とパスワードを入れて「ログイン」を押すだけ。
-     本番のデータベースにはこの人たちはいないので、このボタンが本番に紛れても入れない -->
-<style>
-  #testBanner { position: sticky; top: 0; z-index: 50; background: #b42318; color: #fff; text-align: center; font-weight: 700; font-size: 13px; padding: 6px 8px; letter-spacing: .05em; }
-  #testRoles { position: fixed; right: 12px; bottom: 12px; z-index: 60; background: #fff; border: 2px solid #b42318; border-radius: 12px; padding: 8px 10px; box-shadow: 0 4px 16px rgba(0,0,0,.15); max-width: calc(100vw - 24px); }
-  #testRoles .tr-head { font-size: 12px; font-weight: 700; color: #b42318; margin-bottom: 6px; display: flex; justify-content: space-between; gap: 8px; }
-  #testRoles .tr-head button { border: 0; background: none; color: #b42318; cursor: pointer; font-size: 12px; padding: 0; }
-  #testRoles .tr-btns { display: flex; flex-wrap: wrap; gap: 6px; }
-  #testRoles .tr-btns button { border: 1px solid #d0d5dd; background: #f9fafb; border-radius: 8px; padding: 6px 10px; font-size: 13px; cursor: pointer; }
-  #testRoles .tr-btns button.on { background: #b42318; border-color: #b42318; color: #fff; }
-  #testRoles.closed .tr-btns { display: none; }
-  #testRoles.atLogin { display: none; }
-  body.has-test-roles { padding-bottom: 90px; }
-  @media (max-width: 600px) {
-    #testRoles { left: 8px; right: 8px; bottom: 8px; padding: 6px 8px; }
-    #testRoles .tr-btns button { padding: 5px 8px; font-size: 12px; }
-  }
-  #testRoleLogin { margin-top: 16px; padding-top: 14px; border-top: 1px dashed #d0d5dd; }
-  #testRoleLogin p { margin: 0 0 8px; font-size: 13px; color: #b42318; font-weight: 700; }
-  #testRoleLogin .tr-btns { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
-  #testRoleLogin button { display: block; width: 100%; padding: 10px; border-radius: 8px; border: 1px solid #d0d5dd; background: #fff; cursor: pointer; font-size: 14px; text-align: left; }
-  #testRoleLogin button small { display: block; color: #667085; font-size: 11px; margin-top: 2px; }
-</style>
+<!-- 本番の画面だけに入れる（build.py が dist/ にだけ入れる）2026-11-19
+     本番の画面が GitHub の test/ フォルダに置かれたら、止めて知らせる（試し用の場所から本番のデータに入らないように） -->
 <script>
-  // 置き場所の確認（2026-11-19：試し用の画面を本番の場所に上げてしまったことがあったため）
-  // GitHub Pages では /test/ の中にあるときだけ動く。手元の確認（localhost・ファイル）はそのまま動く
-  window.__placeOk = (function () {
-    var h = location.hostname, path = location.pathname;
-    if (location.protocol === 'file:' || h === 'localhost' || h === '127.0.0.1') return true;
-    return /\/test\//.test(path);
-  })();
-  if (!window.__placeOk) {
+  (function () {
+    if (!/\/test\//.test(location.pathname)) return;
     var stop = document.createElement('div');
     stop.id = 'placeStop';
-    stop.setAttribute('style', 'position:fixed;inset:0;z-index:9999;background:#b42318;color:#fff;display:flex;align-items:center;justify-content:center;padding:24px;text-align:center;font-size:17px;line-height:1.8;font-weight:700');
-    stop.innerHTML = '<div>これは<u>試し用</u>の画面です。本番の場所に置かれているため、止めています。<br>' +
-      '<span style="font-size:14px;font-weight:400">GitHub のいちばん上（本番）には、ZIP の <b>supabase/dist/</b> の shinsei.html・tasks.html を上げてください。<br>' +
-      '試し用の画面（supabase/dist-test/）は <b>test/</b> フォルダに上げます。</span></div>';
+    stop.setAttribute('style', 'position:fixed;inset:0;z-index:9999;background:#1d2939;color:#fff;display:flex;align-items:center;justify-content:center;padding:24px;text-align:center;font-size:17px;line-height:1.8;font-weight:700');
+    stop.innerHTML = '<div>これは<u>本番</u>の画面です。試し用の場所（test/）に置かれているため、止めています。<br>' +
+      '<span style="font-size:14px;font-weight:400">test/ フォルダには、ZIP の <b>supabase/dist-test/</b> の shinsei.html・tasks.html を上げてください。</span></div>';
     document.body.appendChild(stop);
-    // 試し用のデータベースにつながらないよう、ログインもできなくする
     document.querySelectorAll('#view-login input, #view-login button').forEach(function (el) { el.disabled = true; });
-  }
-  (function () {
-    if (!window.__placeOk) return;
-    var ROLES = [{"id": "rijicho", "label": "理事長", "note": "管理者・全部見える"}, {"id": "jimucho", "label": "事務長", "note": "管理者・承認する"}, {"id": "kasuga", "label": "一般職員", "note": "一般・依頼される側"}, {"id": "kango", "label": "看護の職員", "note": "一般・申請を出す側"}, {"id": "ishi", "label": "医師", "note": "一般・医師休暇申請が出せる"}];
-    var PW = "test1234";
-    var current = '';
-
-    var banner = document.createElement('div');
-    banner.id = 'testBanner';
-    banner.textContent = '試し用の画面です（本番とは別のデータ。ここで何をしても本番には影響しません）';
-    document.body.insertBefore(banner, document.body.firstChild);
-
-    function enter(id) {
-      current = id;
-      mark();
-      if (state.token) logout();          // 入っていれば一度出てから
-      $('loginId').value = id;
-      $('loginPw').value = PW;
-      var form = document.querySelector('#view-login form');
-      if (form.requestSubmit) form.requestSubmit(); else login({ preventDefault: function () {} });
-    }
-    function mark() {
-      document.querySelectorAll('#testRoles .tr-btns button').forEach(function (b) { b.classList.toggle('on', b.dataset.id === current); });
-    }
-
-    // ログイン画面のボタン
-    var box = document.createElement('div');
-    box.id = 'testRoleLogin';
-    box.innerHTML = '<p>試し用：ボタンで、その役割として入れます</p><div class="tr-btns"></div>';
-    ROLES.forEach(function (r) {
-      var b = document.createElement('button');
-      b.type = 'button';
-      b.textContent = r.label;
-      var s = document.createElement('small'); s.textContent = r.note; b.appendChild(s);
-      b.onclick = function () { enter(r.id); };
-      box.querySelector('.tr-btns').appendChild(b);
-    });
-    $('view-login').appendChild(box);
-
-    // どの画面からでも切り替えられる小さな枠（右下）
-    var panel = document.createElement('div');
-    panel.id = 'testRoles';
-    panel.innerHTML = '<div class="tr-head"><span>試し用：役割を切り替える</span><button type="button">たたむ</button></div><div class="tr-btns"></div>';
-    ROLES.forEach(function (r) {
-      var b = document.createElement('button');
-      b.type = 'button'; b.dataset.id = r.id; b.textContent = r.label; b.title = r.note;
-      b.onclick = function () { enter(r.id); };
-      panel.querySelector('.tr-btns').appendChild(b);
-    });
-    var tog = panel.querySelector('.tr-head button');
-    tog.onclick = function () { panel.classList.toggle('closed'); tog.textContent = panel.classList.contains('closed') ? 'ひらく' : 'たたむ'; };
-    document.body.appendChild(panel);
-    document.body.classList.add('has-test-roles');
-    // ログイン画面ではボタンがあるので、右下の枠は出さない。スマホでは最初はたたんでおく
-    var loginView = $('view-login');
-    var sync = function () { panel.classList.toggle('atLogin', !loginView.classList.contains('hidden')); };
-    new MutationObserver(sync).observe(loginView, { attributes: true, attributeFilter: ['class'] });
-    sync();
-    if (window.innerWidth <= 600) { panel.classList.add('closed'); tog.textContent = 'ひらく'; }
-
-    // ID とパスワードで入ったときも、どの役割かを印で示す
-    var prevSetMe = window.setMe;
-    window.setMe = function (me) { prevSetMe(me); current = me.id; mark(); };
   })();
 </script>
 
