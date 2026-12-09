@@ -2438,7 +2438,7 @@
   }
   (function () {
     if (!window.__placeOk) return;
-    var ROLES = [{"id": "rijicho", "label": "理事長", "note": "理事・全部見える・承認する"}, {"id": "jimucho", "label": "事務長", "note": "理事・承認する"}, {"id": "kanri", "label": "看護の管理者", "note": "管理者・看護の人の申請を承認"}, {"id": "kasuga", "label": "一般職員", "note": "一般・会計の役職（出張精算の最後）"}, {"id": "kango", "label": "看護の職員", "note": "一般・申請を出す側"}, {"id": "ishi", "label": "医師", "note": "一般・医師休暇申請が出せる"}, {"id": "system", "label": "システム", "note": "ユーザー管理・様式の設定だけ"}];
+    var ROLES = [{"id": "jimucho", "label": "理事", "note": "理事・事務長（理事長ではない）・承認する"}, {"id": "ishi", "label": "医師", "note": "一般・医師休暇申請が出せる"}, {"id": "kanri", "label": "管理者", "note": "管理者・看護の人の申請を承認"}, {"id": "kango", "label": "一般", "note": "一般・申請を出す側"}, {"id": "system", "label": "システム", "note": "ユーザー管理・様式の設定だけ"}];
     var PW = "test1234";
     var current = '';
 
@@ -2456,6 +2456,7 @@
       var form = document.querySelector('#view-login form');
       if (form.requestSubmit) form.requestSubmit(); else login({ preventDefault: function () {} });
     }
+    window.__testEnter = enter;   // ボタンのない試し用の人（理事長）で入るとき（確認用）
     function mark() {
       document.querySelectorAll('#testRoles .tr-btns button').forEach(function (b) { b.classList.toggle('on', b.dataset.id === current); });
     }
