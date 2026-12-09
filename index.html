@@ -1170,6 +1170,7 @@
   .tag.sys { background: #fff4e0; color: #8a5a00; }
   .tag.post { background: #f3f4f6; color: #333; }
   #userDialog .radio label small { display: block; color: var(--muted); font-size: 11px; margin-left: 24px; }
+  #catDialog #cOrgBox .hint { display: block; }
 </style>
 <script>
 (function () {
@@ -1226,6 +1227,56 @@
       loadAdmin();
     }, 'userMsg');
   };
+  // ---- カテゴリ＝部署（2026-12-08）：部署の管理者・主任 ----
+  (function () {
+    var msg = $('catMsg');
+    var box = document.createElement('div');
+    box.id = 'cOrgBox';
+    box.innerHTML = '<label>この部署の管理者（主任がいないときに承認する人。決めるのは理事だけ）</label><div class="checks" id="cMgrs" style="max-height:160px;overflow:auto"></div>' +
+      '<label>この部署の主任（いれば主任が承認し、管理者はお知らせだけ受け取る）</label><div class="checks" id="cChiefs" style="max-height:160px;overflow:auto"></div>' +
+      '<p class="hint">申請の「所属の管理者」の段は、申請した人のカテゴリ（部署）で決まります。管理者も主任も決めていない部署は、役割が「管理者」で同じカテゴリの人が承認します。</p>';
+    msg.parentNode.insertBefore(box, msg);
+    var pane = $('pane-cats') && $('pane-cats').querySelector('.hint');
+    if (pane) pane.textContent = 'カテゴリは部署として使います（申請の承認・タスクを見せる範囲）。名前はいつでも変えられます。削除すると、全ユーザーからそのカテゴリが外れます。';
+  })();
+  function nameOf(id) { var u = state.users.filter(function (x) { return x.id === id; })[0]; return u ? u.name : id; }
+  function peopleChecks(boxId, chosen) {
+    var riji = state.me.role === '理事';
+    var list = state.users.filter(function (u) { return u.status === '有効' || chosen.indexOf(u.id) >= 0; });
+    $(boxId).innerHTML = list.map(function (u) {
+      return '<label><input type="checkbox" value="' + esc(u.id) + '"' + (chosen.indexOf(u.id) >= 0 ? ' checked' : '') + (riji ? '' : ' disabled') + '> ' + esc(u.name) + '</label>';
+    }).join('') || '<span class="hint">ユーザーがいません</span>';
+  }
+  var prevOpenCat = window.openCatDialog;
+  window.openCatDialog = function (c) {
+    prevOpenCat(c);
+    peopleChecks('cMgrs', (c && c.managers) || []);
+    peopleChecks('cChiefs', (c && c.chiefs) || []);
+  };
+  window.saveCat = function () {
+    var c = state.editingCat;
+    var data = { id: c ? c.id : '', name: $('cName').value.trim(), desc: $('cDesc').value.trim(), folder: $('cFolder') ? $('cFolder').value.trim() : '' };
+    if (state.me.role === '理事') {
+      data.managers = Array.prototype.map.call(document.querySelectorAll('#cMgrs input:checked'), function (x) { return x.value; });
+      data.chiefs = Array.prototype.map.call(document.querySelectorAll('#cChiefs input:checked'), function (x) { return x.value; });
+    }
+    call('apiSaveCategory', [state.token, data, !c], function () {
+      closeDialog('catDialog');
+      loadAdmin(function () { call('apiMe', [state.token], function (res) { setMe(res.me); }); });
+    }, 'catMsg');
+  };
+  var prevCats = window.renderCats;
+  window.renderCats = function () {
+    prevCats();
+    var rows = document.querySelectorAll('#catRows tr');
+    state.cats.forEach(function (c, i) {
+      if (!rows[i] || !rows[i].children[1]) return;
+      var m = (c.managers || []).map(nameOf).join('・'), h = (c.chiefs || []).map(nameOf).join('・');
+      if (m || h) rows[i].children[1].insertAdjacentHTML('beforeend', '<div class="hint" style="white-space:normal">' +
+        (m ? '管理者：' + esc(m) : '') + (m && h ? '　' : '') + (h ? '主任：' + esc(h) : '') + '</div>');
+    });
+  };
+
   // ユーザー一覧：役割の色分けと役職
   var prevRender = window.renderUsers;
   window.renderUsers = function () {
@@ -1289,6 +1340,17 @@
   .sh-flowline { color: var(--muted); font-size: 12px; margin: 2px 0 0; }
   .sh-steps .sh-step { display: flex; align-items: center; gap: 6px; margin: 6px 0; }
   .sh-steps .sh-step select { flex: 1; }
+  .sh-steps .sh-keep { white-space: nowrap; font-size: .9em; display: flex; align-items: center; gap: 4px; }
+  /* 承認する人の一覧（2026-12-08） */
+  .sh-rt-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 4px 0 12px; }
+  .sh-rt-bar select { width: auto !important; min-width: 14em; }
+  .sh-rt-row { padding: 10px 0; border-bottom: 1px solid var(--line); }
+  .sh-rt-row h4 { margin: 0; font-size: 14px; }
+  .sh-rt-row h4 small { color: var(--muted); font-weight: normal; margin-left: 8px; }
+  .sh-rt-row .sh-flow { margin: 6px 0 0; }
+  .sh-rt-row .sh-flow li.skip b { text-decoration: line-through; }
+  .sh-rt-row .sh-flow li.keep { border-color: #e0b44a; }
+  .sh-rt-row .sh-flow li .sh-none { color: var(--danger); }
   .sh-cond { color: var(--muted); font-size: 11px; font-weight: normal; margin-left: 6px; }
   .sh-form .sh-sect .sh-help { font-weight: normal; letter-spacing: 0; }
   .sh-rows dt.sh-rh { grid-column: 1 / -1; color: var(--text); font-weight: bold; font-size: 13px; padding-top: 14px; }
@@ -1409,6 +1471,17 @@
     <!-- 様式の設定（理事・システム） -->
     <div id="shPane-forms" class="hidden">
       <div class="sh-ed" id="shEd"></div>
+    </div>
+    <div id="shPane-routes" class="hidden">
+      <p class="hint">部署の職員が申請を出したとき、だれの順に承認が回るかの一覧です（いま保存されている設定で計算します）。
+        主任・管理者が自分で出したときは、その段を飛ばします。理事はどの段でも代わりに判定できます。
+        直すときは、部署の管理者・主任は「管理」→「カテゴリ」、承認の流れは「様式の設定」で。</p>
+      <div class="sh-rt-bar">
+        <label><input type="radio" name="shRtMode" value="type" checked> 様式ごと</label>
+        <label><input type="radio" name="shRtMode" value="dept"> 部署ごと</label>
+        <select id="shRtSel" aria-label="様式・部署を選ぶ"></select>
+      </div>
+      <div id="shRoutes"><p class="hint">読み込み中…</p></div>
     </div>
   </div>
 </section>
@@ -1535,7 +1608,7 @@
   function tabDefs() {
     var t = [['new', '新規申請'], ['mine', '自分の申請']];
     if (isAdmin()) t.push(['pending', '承認待ち'], ['all', S.cfg.seeAll ? '全申請' : '見られる申請']);
-    if (canForms()) t.push(['forms', '様式の設定']);
+    if (canForms()) t.push(['forms', '様式の設定'], ['routes', '承認する人']);
     return t;
   }
   function renderTabs() {
@@ -1550,16 +1623,17 @@
     if (!S.loaded) { S.tab = name; load(true, function () { openTab(S.tab); }); return; }
     if (!tabDefs().some(function (t) { return t[0] === name; })) name = 'new';
     S.tab = name;
-    ['new', 'mine', 'pending', 'all', 'forms'].forEach(function (k) { $('shPane-' + k).classList.toggle('hidden', k !== name); });
+    ['new', 'mine', 'pending', 'all', 'forms', 'routes'].forEach(function (k) { $('shPane-' + k).classList.toggle('hidden', k !== name); });
     renderTabs(); renderLists();
     if (name === 'forms') { if (S.forms) renderEditor(); else loadForms(); }
+    if (name === 'routes') loadRoutes();
   }
   $('shTabs').addEventListener('click', function (e) {
     var b = e.target.closest('button[data-tab]');
     if (!b) return;
     var t = b.getAttribute('data-tab');
     if (t === 'new') { if (S.form) closeForm(); load(true, function () { openTab(t); }); }
-    else if (t === 'forms') openTab(t);
+    else if (t === 'forms' || t === 'routes') openTab(t);
     else load(false, function () { openTab(t); });
   });
   $('shReload').addEventListener('click', function () { load(true); });
@@ -1981,11 +2055,53 @@
       renderTabs(); renderEditor();
     });
   }
+  // ---- 承認する人の一覧（2026-12-08）----
+  function loadRoutes() {
+    $('shRoutes').innerHTML = '<p class="hint">読み込み中…</p>';
+    call('apiShinseiRoutes', [state.token], function (res) { S.routes = res; fillRouteSel(); renderRoutes(); });
+  }
+  function rtMode() { var r = document.querySelector('input[name=shRtMode]:checked'); return r ? r.value : 'type'; }
+  function fillRouteSel() {
+    var R = S.routes; if (!R) return;
+    var list = rtMode() === 'type' ? R.types.map(function (t) { return [t.id, t.label + (t.show ? '' : '（非表示）')]; })
+      : R.depts.map(function (d) { return [d.id, d.name + '（' + d.staff + '人）']; });
+    var cur = $('shRtSel').value, ids = list.map(function (x) { return x[0]; });
+    $('shRtSel').innerHTML = list.map(function (x) { return '<option value="' + esc(x[0]) + '">' + esc(x[1]) + '</option>'; }).join('');
+    if (ids.indexOf(cur) >= 0) $('shRtSel').value = cur;
+  }
+  function routeHTML(steps) {
+    return '<ol class="sh-flow">' + steps.map(function (x, i) {
+      var who = x.names.length ? esc(x.names.join('・')) : '<span class="sh-none">だれもいない</span>';
+      return (i ? '<li class="sh-arrow" aria-hidden="true">→</li>' : '') +
+        '<li class="' + (x.skip ? 'skip' : x.keep ? 'keep' : '') + '"><small>' + esc(x.label) + (x.keep ? '（必ず通す）' : '') + (x.auto ? '（自動で足す）' : '') + '</small>' +
+        (x.skip ? '<b>' + (x.names.length ? who : '—') + '</b><small>' + esc(x.skip) + '</small>' : '<b>' + who + '</b>') + '</li>';
+    }).join('') + '</ol>';
+  }
+  function renderRoutes() {
+    var R = S.routes; if (!R) return;
+    var sel = $('shRtSel').value, html;
+    if (rtMode() === 'type') {
+      var t = R.types.filter(function (x) { return x.id === sel; })[0]; if (!t) return;
+      html = R.depts.map(function (d) {
+        return '<div class="sh-rt-row"><h4>' + esc(d.name) + '<small>管理者：' + esc(d.managers.join('・') || '—') + '　主任：' + esc(d.chiefs.join('・') || '—') + '</small></h4>' + routeHTML(t.routes[d.id] || []) + '</div>';
+      }).join('');
+    } else {
+      var d = R.depts.filter(function (x) { return x.id === sel; })[0]; if (!d) return;
+      html = '<p class="hint">管理者：' + esc(d.managers.join('・') || '—') + '　主任：' + esc(d.chiefs.join('・') || '—') + '</p>' +
+        R.types.map(function (t) {
+          return '<div class="sh-rt-row"><h4>' + esc(t.label) + (t.show ? '' : '<small>非表示</small>') + '</h4>' + routeHTML(t.routes[d.id] || []) + '</div>';
+        }).join('');
+    }
+    $('shRoutes').innerHTML = html;
+  }
+  $('shRtSel').addEventListener('change', renderRoutes);
+  Array.prototype.forEach.call(document.querySelectorAll('input[name=shRtMode]'), function (r) { r.addEventListener('change', function () { fillRouteSel(); renderRoutes(); }); });
+
   /** 承認の段の名前 */
-  function stepName(x) { return x.kind === 'mgr' ? '所属の管理者' : x.kind === 'riji' ? '理事' : x.post; }
+  function stepName(x) { return x.kind === 'chief' ? '所属の主任' : x.kind === 'mgr' ? '所属の管理者' : x.kind === 'riji' ? '理事' : x.post; }
   function stepVal(x) { return x.kind === 'post' ? 'post:' + x.post : x.kind; }
   function stepOpts(sel) {
-    var o = [['mgr', '所属の管理者（申請した人と同じカテゴリの、役割「管理者」の人）'], ['riji', '理事（役割「理事」のだれか）']]
+    var o = [['chief', '所属の主任（部署の主任。主任のいない部署は飛ばす）'], ['mgr', '所属の管理者（部署の管理者）'], ['riji', '理事（役割「理事」のだれか）']]
       .concat((S.posts || []).filter(String).map(function (p) { return ['post:' + p, '役職：' + p]; }));
     return o.map(function (x) { return '<option value="' + esc(x[0]) + '"' + (x[0] === sel ? ' selected' : '') + '>' + esc(x[1]) + '</option>'; }).join('');
   }
@@ -2057,9 +2173,10 @@
             '<p class="hint" style="margin:8px 0 0">カテゴリは上の「管理」→「カテゴリ」で作り、「ユーザー」で職員に付けます（例：「医師」カテゴリを作って医師に付ける）。資料フォルダは設定しなくてもかまいません。理事には、ここの設定にかかわらず全部表示されます。</p>'
           : '') +
       '</div>' +
-      '<h3>承認の流れ</h3><div class="sh-box sh-steps"><p class="hint" style="margin:0">上から順に承認します。最後の段が承認すると完了です。承認できる人がいない段（申請した本人だけ・該当者なし）は自動で飛ばします。理事はどの段でも代わりに判定できます。</p>' +
+      '<h3>承認の流れ</h3><div class="sh-box sh-steps"><p class="hint" style="margin:0">上から順に承認します。最後の段が承認すると完了です。承認できる人がいない段（申請した本人だけ・該当者なし）と、前の段と同じ人が承認する段は自動で飛ばします。部署の管理者が理事のときは、そのあとの事務長などの段を飛ばして理事長へ進みます。この段は飛ばしたくないときは「必ず通す」にチェックを入れてください。理事はどの段でも代わりに判定できます。</p>' +
         (t.flow || []).map(function (x, i) {
           return '<div class="sh-step"><b>' + (i + 1) + '</b><select data-st="' + i + '" aria-label="' + (i + 1) + '段目">' + stepOpts(stepVal(x)) + '</select>' +
+            (x.kind === 'post' ? '<label class="sh-keep"><input type="checkbox" data-keep="' + i + '"' + (x.keep ? ' checked' : '') + '> 必ず通す</label>' : '') +
             '<button class="small" data-ed="sup" data-i="' + i + '"' + (i === 0 ? ' disabled' : '') + ' aria-label="上へ">↑</button>' +
             '<button class="small" data-ed="sdown" data-i="' + i + '"' + (i === t.flow.length - 1 ? ' disabled' : '') + ' aria-label="下へ">↓</button>' +
             '<button class="small danger" data-ed="sdel" data-i="' + i + '"' + (t.flow.length <= 1 ? ' disabled' : '') + '>削除</button></div>';
@@ -2122,7 +2239,15 @@
     var stI = el.getAttribute('data-st');
     if (stI !== null) {
       var v = el.value;
+      var old = t.flow[+stI] || {};
       t.flow[+stI] = v.indexOf('post:') === 0 ? { kind: 'post', post: v.slice(5) } : { kind: v };
+      if (old.keep && t.flow[+stI].kind === 'post') t.flow[+stI].keep = true;
+      dirty(); if (isChange) renderTypeEditor(); return;
+    }
+    var kI = el.getAttribute('data-keep');
+    if (kI !== null) {
+      if (!isChange) return;
+      if (el.checked) t.flow[+kI].keep = true; else delete t.flow[+kI].keep;
       dirty(); return;
     }
     var aud = el.getAttribute('data-aud'), tc = el.getAttribute('data-tc');

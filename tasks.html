@@ -738,8 +738,10 @@
     <input type="text" id="uName">
     <label>役割</label>
     <div class="radio">
-      <label><input type="radio" name="uRole" value="一般" checked> 一般</label>
-      <label><input type="radio" name="uRole" value="管理者"> 管理者（理事長・事務長）</label>
+      <label><input type="radio" name="uRole" value="一般" checked> 一般<small>自分の申請・タスクだけ</small></label>
+      <label><input type="radio" name="uRole" value="管理者"> 管理者<small>部署の上長。同じカテゴリの人の申請を見て承認する</small></label>
+      <label><input type="radio" name="uRole" value="理事"> 理事<small>全部の申請を見て承認・CSV・ユーザー管理・様式の設定</small></label>
+      <label><input type="radio" name="uRole" value="システム"> システム<small>ユーザー管理と様式の設定だけ（申請の中身は見ない）</small></label>
     </div>
     <label>カテゴリ（複数選べます）</label>
     <div class="checks" id="uCats"></div>
@@ -899,7 +901,7 @@
   function setMe(me) {
     state.me = me;
     $('whoami').textContent = me.name + '（' + me.role + '）';
-    $('adminBtn').classList.toggle('hidden', me.role !== ROLE_ADMIN);
+    $('adminBtn').classList.toggle('hidden', !(me.role === '理事' || me.role === 'システム'));
   }
 
   function logout() {
@@ -963,7 +965,7 @@
     $('userRows').innerHTML = rows.map(function (u) {
       var isMe = u.id === state.me.id;
       var stopped = u.status === '停止';
-      var cats = u.role === ROLE_ADMIN ? '<span class="tag admin">すべて</span>'
+      var cats = (u.role === '理事' || u.role === 'システム') ? '<span class="tag admin">すべて</span>'
         : (u.cats.length ? u.cats.map(function (c) { return '<span class="tag">' + esc(catName(c)) + '</span>'; }).join('') : '<span class="hint">なし</span>');
       return '<tr>' +
         '<td>' + esc(u.id) + '</td>' +
@@ -1159,6 +1161,138 @@
 
   showView('login');
 </script>
+<!-- ユーザー管理の追加（Supabase 版だけ。build.py が全部の画面に入れる）2026-12-07
+     役割4つ（理事・管理者・システム・一般）、役職（承認の流れに使う）、Mattermost のユーザー名
+     ほかの部品（tasks.html など）は window.userExtra に「保存するときに足す値」を返す関数を足す -->
+<style>
+  .tag.riji { background: #eef0ff; color: #3d3fb8; }
+  .tag.kanri { background: #e9f7ef; color: #1e7a45; }
+  .tag.sys { background: #fff4e0; color: #8a5a00; }
+  .tag.post { background: #f3f4f6; color: #333; }
+  #userDialog .radio label small { display: block; color: var(--muted); font-size: 11px; margin-left: 24px; }
+  #catDialog #cOrgBox .hint { display: block; }
+</style>
+<script>
+(function () {
+  var ROLE_TAG = { '理事': 'riji', '管理者': 'kanri', 'システム': 'sys' };
+  window.userExtra = window.userExtra || [];
+  state.posts = [];
+
+  // 管理画面のデータを読むとき、役職の一覧も受け取る
+  window.loadAdmin = function (cb) {
+    call('apiAdminData', [state.token], function (res) {
+      state.users = res.users; state.cats = res.categories; state.posts = res.posts || []; state.meRole = res.meRole || state.me.role;
+      renderUsers(); renderCats();
+      if (cb) cb();
+    });
+  };
+
+  // ユーザー編集に「役職」と「Mattermost のユーザー名」を足す
+  (function () {
+    var msg = $('userMsg');
+    var box = document.createElement('div');
+    box.id = 'uExtBox';
+    box.innerHTML = '<label>役職（承認の流れに使う・付けられるのは理事だけ）</label><div class="checks" id="uPosts"></div>' +
+      '<label for="uMm">Mattermost のユーザー名（@ は付けない・任意。申請・タスクのお知らせに使う）</label><input type="text" id="uMm" autocapitalize="off" placeholder="例：kasuga">';
+    msg.parentNode.insertBefore(box, msg);
+  })();
+  var prevOpen = window.openUserDialog;
+  window.openUserDialog = function (u) {
+    prevOpen(u);
+    var riji = state.me.role === '理事';
+    // システムの人は、理事にする・理事から外す・役職を変えることはできない
+    document.querySelectorAll('input[name=uRole]').forEach(function (r) {
+      r.disabled = !riji && (r.value === '理事' || (u && u.role === '理事'));
+    });
+    var mine = (u && u.posts) || [];
+    $('uPosts').innerHTML = (state.posts || []).map(function (p) {
+      return '<label><input type="checkbox" value="' + esc(p) + '"' + (mine.indexOf(p) >= 0 ? ' checked' : '') + (riji ? '' : ' disabled') + '> ' + esc(p) + '</label>';
+    }).join('') || '<span class="hint">役職がありません（申請の「様式の設定」で作れます）</span>';
+    $('uMm').value = (u && u.mmUsername) || '';
+  };
+  window.saveUser = function () {
+    var u = state.editingUser;
+    var data = {
+      id: $('uId').value.trim(),
+      name: $('uName').value.trim(),
+      role: document.querySelector('input[name=uRole]:checked').value,
+      cats: Array.prototype.map.call(document.querySelectorAll('#uCats input:checked'), function (c) { return c.value; }),
+      mmUsername: $('uMm').value.trim()
+    };
+    if (state.me.role === '理事') data.posts = Array.prototype.map.call(document.querySelectorAll('#uPosts input:checked'), function (c) { return c.value; });
+    window.userExtra.forEach(function (f) { var x = f(); for (var k in x) data[k] = x[k]; });
+    call('apiSaveUser', [state.token, data, !u], function (res) {
+      closeDialog('userDialog');
+      if (res.tempPassword) showTempPw(data, res.tempPassword);
+      loadAdmin();
+    }, 'userMsg');
+  };
+  // ---- カテゴリ＝部署（2026-12-08）：部署の管理者・主任 ----
+  (function () {
+    var msg = $('catMsg');
+    var box = document.createElement('div');
+    box.id = 'cOrgBox';
+    box.innerHTML = '<label>この部署の管理者（主任がいないときに承認する人。決めるのは理事だけ）</label><div class="checks" id="cMgrs" style="max-height:160px;overflow:auto"></div>' +
+      '<label>この部署の主任（いれば主任が承認し、管理者はお知らせだけ受け取る）</label><div class="checks" id="cChiefs" style="max-height:160px;overflow:auto"></div>' +
+      '<p class="hint">申請の「所属の管理者」の段は、申請した人のカテゴリ（部署）で決まります。管理者も主任も決めていない部署は、役割が「管理者」で同じカテゴリの人が承認します。</p>';
+    msg.parentNode.insertBefore(box, msg);
+    var pane = $('pane-cats') && $('pane-cats').querySelector('.hint');
+    if (pane) pane.textContent = 'カテゴリは部署として使います（申請の承認・タスクを見せる範囲）。名前はいつでも変えられます。削除すると、全ユーザーからそのカテゴリが外れます。';
+  })();
+  function nameOf(id) { var u = state.users.filter(function (x) { return x.id === id; })[0]; return u ? u.name : id; }
+  function peopleChecks(boxId, chosen) {
+    var riji = state.me.role === '理事';
+    var list = state.users.filter(function (u) { return u.status === '有効' || chosen.indexOf(u.id) >= 0; });
+    $(boxId).innerHTML = list.map(function (u) {
+      return '<label><input type="checkbox" value="' + esc(u.id) + '"' + (chosen.indexOf(u.id) >= 0 ? ' checked' : '') + (riji ? '' : ' disabled') + '> ' + esc(u.name) + '</label>';
+    }).join('') || '<span class="hint">ユーザーがいません</span>';
+  }
+  var prevOpenCat = window.openCatDialog;
+  window.openCatDialog = function (c) {
+    prevOpenCat(c);
+    peopleChecks('cMgrs', (c && c.managers) || []);
+    peopleChecks('cChiefs', (c && c.chiefs) || []);
+  };
+  window.saveCat = function () {
+    var c = state.editingCat;
+    var data = { id: c ? c.id : '', name: $('cName').value.trim(), desc: $('cDesc').value.trim(), folder: $('cFolder') ? $('cFolder').value.trim() : '' };
+    if (state.me.role === '理事') {
+      data.managers = Array.prototype.map.call(document.querySelectorAll('#cMgrs input:checked'), function (x) { return x.value; });
+      data.chiefs = Array.prototype.map.call(document.querySelectorAll('#cChiefs input:checked'), function (x) { return x.value; });
+    }
+    call('apiSaveCategory', [state.token, data, !c], function () {
+      closeDialog('catDialog');
+      loadAdmin(function () { call('apiMe', [state.token], function (res) { setMe(res.me); }); });
+    }, 'catMsg');
+  };
+  var prevCats = window.renderCats;
+  window.renderCats = function () {
+    prevCats();
+    var rows = document.querySelectorAll('#catRows tr');
+    state.cats.forEach(function (c, i) {
+      if (!rows[i] || !rows[i].children[1]) return;
+      var m = (c.managers || []).map(nameOf).join('・'), h = (c.chiefs || []).map(nameOf).join('・');
+      if (m || h) rows[i].children[1].insertAdjacentHTML('beforeend', '<div class="hint" style="white-space:normal">' +
+        (m ? '管理者：' + esc(m) : '') + (m && h ? '　' : '') + (h ? '主任：' + esc(h) : '') + '</div>');
+    });
+  };
+
+  // ユーザー一覧：役割の色分けと役職
+  var prevRender = window.renderUsers;
+  window.renderUsers = function () {
+    prevRender();
+    var q = $('userFilter').value.trim().toLowerCase();
+    var list = state.users.filter(function (u) { return !q || u.id.toLowerCase().indexOf(q) >= 0 || u.name.toLowerCase().indexOf(q) >= 0; });
+    var rows = document.querySelectorAll('#userRows tr');
+    list.forEach(function (u, i) {
+      if (!rows[i] || !rows[i].children[2]) return;
+      rows[i].children[2].innerHTML = ROLE_TAG[u.role] ? '<span class="tag ' + ROLE_TAG[u.role] + '">' + esc(u.role) + '</span>' : esc(u.role);
+      (u.posts || []).forEach(function (p) { rows[i].children[2].insertAdjacentHTML('beforeend', ' <span class="tag post">' + esc(p) + '</span>'); });
+    });
+  };
+})();
+</script>
+
 <!-- タスク表の画面（Supabase版ポータル）。shinsei.html のあとに読み込む -->
 <style>
   /* 申請の画面と共通の部品（タスクだけのシステムでも使う） */
@@ -1178,22 +1312,12 @@
   .tk-tools { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; margin-bottom: 8px; }
   .tk-tools input[type=search] { flex: 1 1 180px; padding: 7px 9px; border: 1px solid var(--line); border-radius: 6px; font: inherit; font-size: 14px; }
   .tk-tools label { display: inline-flex; align-items: center; gap: 6px; margin: 0; color: var(--text); font-size: 14px; }
-  .tk-sorts select { width: auto; flex: 0 1 auto; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; font: inherit; font-size: 13px; background: var(--card); color: var(--text); max-width: 100%; }
-  .tk-sorts select.on { border-color: var(--primary); background: var(--primary-light, #e6f0ec); font-weight: bold; }
-  .tk-count { font-size: 13px; color: var(--muted); }
-  #tkClearF.hidden { display: none; }
-  @media (max-width: 600px) { .tk-sorts { gap: 6px; } .tk-sorts select { flex: 1 1 100%; } }
-  .tk-legend { margin: 0 0 8px; font-size: 13px; color: var(--muted); }
-  .tk-legend summary { cursor: pointer; width: max-content; padding: 2px 0; }
-  .tk-legend-body { display: flex; flex-direction: column; gap: 6px; margin: 6px 0 4px; padding: 10px 12px; background: var(--bg, #f6f7f9); border-radius: 8px; color: var(--text); }
-  .tk-legend-body > span { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-  .tk-legend-body .tk-chip { min-width: 6.5em; text-align: center; }
   .tk-list { list-style: none; margin: 0; padding: 0; }
   .tk-list li { display: flex; gap: 10px; align-items: flex-start; padding: 10px 4px; border-bottom: 1px solid var(--line); }
   .tk-list li:last-child { border-bottom: 0; }
   .tk-list input[type=checkbox] { width: 20px; height: 20px; margin: 2px 0 0; flex: none; accent-color: var(--primary); }
   .tk-list .tk-nocheck { width: 20px; flex: none; }
-  .tk-open { display: block; flex: 1; min-width: 0; border: 0; background: none; box-shadow: none; padding: 0; text-align: left; height: auto; transform: none; font: inherit; color: inherit; cursor: pointer; }
+  .tk-open { flex: 1; min-width: 0; border: 0; background: none; padding: 0; text-align: left; font: inherit; color: inherit; cursor: pointer; }
   .tk-open b { display: block; overflow-wrap: anywhere; }
   .tk-open:hover b { color: var(--primary); }
   .tk-done b { text-decoration: line-through; color: var(--muted); }
@@ -1244,47 +1368,6 @@
       <input type="search" id="tkQ" placeholder="件名・担当者で絞り込み" aria-label="絞り込み">
       <label><input type="checkbox" id="tkShowDone"> 完了も表示</label>
     </div>
-    <div class="tk-tools tk-sorts">
-      <select id="tkDueF" aria-label="期限で絞り込み">
-        <option value="">期限：すべて</option>
-        <option value="late">期限：期限切れ</option>
-        <option value="today">期限：今日まで（期限切れも）</option>
-        <option value="3">期限：3日以内（期限切れも）</option>
-        <option value="7">期限：1週間以内（期限切れも）</option>
-        <option value="14">期限：2週間以内（期限切れも）</option>
-        <option value="month">期限：今月中（期限切れも）</option>
-        <option value="none">期限：期限なし</option>
-      </select>
-      <select id="tkStatF" aria-label="状態で絞り込み">
-        <option value="">状態：すべて</option>
-        <option value="未着手">状態：未着手</option>
-        <option value="進行中">状態：進行中</option>
-        <option value="mark">状態：お知らせあり（新しい依頼・報告）</option>
-      </select>
-      <select id="tkSort" aria-label="並び順">
-        <option value="due">並び：期限が近い順</option>
-        <option value="dueDesc">並び：期限が遠い順</option>
-        <option value="new">並び：登録が新しい順</option>
-        <option value="old">並び：登録が古い順</option>
-        <option value="upd">並び：更新が新しい順</option>
-        <option value="title">並び：件名順</option>
-        <option value="assignee">並び：担当者順</option>
-        <option value="creator">並び：依頼した人順</option>
-      </select>
-      <span class="tk-count" id="tkCount"></span>
-      <button class="small" id="tkClearF" type="button">条件を戻す</button>
-    </div>
-    <details class="tk-legend" id="tkLegend">
-      <summary>色の見方</summary>
-      <div class="tk-legend-body">
-        <span><span class="tk-chip late">期限切れ</span> 期限を過ぎて まだ終わっていない</span>
-        <span><span class="tk-chip today">今日まで</span> 期限が今日</span>
-        <span><span class="tk-chip">期限</span> 期限が明日以降</span>
-        <span><span class="tk-chip mark">新しい依頼</span> 頼まれて まだ開いていない</span>
-        <span><span class="tk-chip mark">新しい報告</span> 相手が状態を変えた・連絡を書いた（開くと消える）</span>
-        <span><span class="tk-chip prog">進行中</span> 担当者が「進行中」にした</span>
-      </div>
-    </details>
     <ul class="tk-list" id="tkList"></ul>
     <p class="hint" id="tkNote"></p>
   </div>
@@ -1392,48 +1475,6 @@
     if (t.assignee.toLowerCase() !== t.creator.toLowerCase()) return '担当者と頼んだ人だけ';
     return '自分だけ';
   }
-  // ---- 絞り込み・並び順（2026-11-19）----
-  function addDays(ymd, n) { var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(ymd); var d = new Date(+m[1], m[2] - 1, +m[3] + n); return d.getFullYear() + '-' + ('0' + (d.getMonth() + 1)).slice(-2) + '-' + ('0' + d.getDate()).slice(-2); }
-  function dueMatch(t, f) {
-    if (!f) return true;
-    if (f === 'none') return !t.due;
-    if (!t.due) return false;
-    var td = today();
-    if (f === 'late') return t.status !== '完了' && t.due < td;
-    var end = f === 'today' ? td : f === 'month' ? td.slice(0, 8) + '31' : addDays(td, +f);
-    return t.due <= end && (t.due >= td || t.status !== '完了');   // 期限切れ（まだ終わっていないもの）も含める
-  }
-  function statMatch(t, f) { return !f || (f === 'mark' ? !!t.mark : t.status === f); }
-  function sortTasks(list, by) {
-    var cmp = function (a, b) { return a < b ? -1 : a > b ? 1 : 0; };
-    var done = function (t) { return t.status === '完了' ? 1 : 0; };
-    var dueKey = function (t, far) { return t.due || (far ? '' : '9999-99-99'); };
-    var f = {
-      due: function (a, b) { return cmp(dueKey(a), dueKey(b)); },
-      dueDesc: function (a, b) { return cmp(dueKey(b, true), dueKey(a, true)); },
-      'new': function (a, b) { return b.id - a.id; },
-      old: function (a, b) { return a.id - b.id; },
-      upd: function (a, b) { return cmp(b.updatedAt, a.updatedAt); },
-      title: function (a, b) { return a.title.localeCompare(b.title, 'ja'); },
-      assignee: function (a, b) { return a.assigneeName.localeCompare(b.assigneeName, 'ja') || cmp(dueKey(a), dueKey(b)); },
-      creator: function (a, b) { return a.creatorName.localeCompare(b.creatorName, 'ja') || cmp(dueKey(a), dueKey(b)); },
-    }[by] || function () { return 0; };
-    // 完了は下に。同じなら新しい順
-    return list.slice().sort(function (a, b) { return (done(a) - done(b)) || f(a, b) || (b.id - a.id); });
-  }
-  var FKEY = 'tkFilters';
-  function saveFilters() {
-    try { localStorage.setItem(FKEY, JSON.stringify({ due: $('tkDueF').value, stat: $('tkStatF').value, sort: $('tkSort').value })); } catch (e) {}
-  }
-  (function restoreFilters() {
-    try {
-      var v = JSON.parse(localStorage.getItem(FKEY) || '{}');
-      [['tkDueF', v.due], ['tkStatF', v.stat], ['tkSort', v.sort]].forEach(function (x) {
-        if (x[1] && [].some.call($(x[0]).options, function (o) { return o.value === x[1]; })) $(x[0]).value = x[1];
-      });
-    } catch (e) {}
-  })();
-
   function render() {
     if (!T.loaded) return;
     var defs = tabDefs();
@@ -1443,18 +1484,10 @@
       return '<button data-tab="' + d[0] + '" class="' + (T.tab === d[0] ? 'active' : '') + '">' + d[1] + (n ? '<span class="tk-badge">' + n + '</span>' : '') + '</button>';
     }).join('');
     var q = $('tkQ').value.trim().toLowerCase(), showDone = $('tkShowDone').checked;
-    var dueF = $('tkDueF').value, statF = $('tkStatF').value, sortBy = $('tkSort').value;
     var list = T.tasks.filter(function (t) {
       return inTab(t, T.tab) && (showDone || t.status !== '完了') &&
-        (!q || [t.title, t.assigneeName, t.creatorName].join(' ').toLowerCase().indexOf(q) >= 0) &&
-        dueMatch(t, dueF) && statMatch(t, statF);
+        (!q || [t.title, t.assigneeName, t.creatorName].join(' ').toLowerCase().indexOf(q) >= 0);
     });
-    list = sortTasks(list, sortBy);
-    saveFilters();
-    ['tkDueF', 'tkStatF', 'tkSort'].forEach(function (id) { $(id).classList.toggle('on', $(id).selectedIndex > 0); });
-    var filtered = dueF || statF || q;
-    $('tkCount').textContent = list.length + ' 件' + (filtered ? '（絞り込み中）' : '');
-    $('tkClearF').classList.toggle('hidden', !(dueF || statF || sortBy !== 'due' || q));
     var hiddenDone = T.tasks.filter(function (t) { return inTab(t, T.tab) && t.status === '完了'; }).length;
     $('tkList').innerHTML = list.length ? list.map(function (t) {
       var who = T.tab === 'mine' ? (isAsked(t) || t.creator.toLowerCase() === T.me.id.toLowerCase() ? '' : '依頼：' + esc(t.creatorName))
@@ -1466,16 +1499,12 @@
         (t.status === '進行中' ? '<span class="tk-chip prog">進行中</span>' : '') + dueChip(t) +
         (who ? '<span>' + who + '</span>' : '') + '<span>公開：' + visText(t) + '</span>' +
         (t.notes ? '<span>連絡 ' + t.notes + '件</span>' : '') + '</span></button></li>';
-    }).join('') : (dueF || statF || q) ? '<li class="tk-empty">条件に合うタスクはありません。「条件を戻す」で全部出ます。</li>' : '<li class="tk-empty">' + (T.tab === 'mine' ? 'いまのタスクはありません。「＋ 新しいタスク」から登録できます。' : T.tab === 'asked' ? '依頼中のタスクはありません。' : '見られるタスクはありません。') + '</li>';
+    }).join('') : '<li class="tk-empty">' + (T.tab === 'mine' ? 'いまのタスクはありません。「＋ 新しいタスク」から登録できます。' : T.tab === 'asked' ? '依頼中のタスクはありません。' : '見られるタスクはありません。') + '</li>';
     $('tkNote').textContent = !showDone && hiddenDone ? '完了したタスクが ' + hiddenDone + ' 件あります（「完了も表示」で出ます）。' : '';
   }
   $('tkTabs').addEventListener('click', function (e) { var b = e.target.closest('[data-tab]'); if (b) { T.tab = b.getAttribute('data-tab'); render(); } });
   $('tkQ').addEventListener('input', render);
   $('tkShowDone').addEventListener('change', render);
-  ['tkDueF', 'tkStatF', 'tkSort'].forEach(function (id) { $(id).addEventListener('change', render); });
-  try { if (localStorage.getItem('tkLegend') === '1') $('tkLegend').open = true; } catch (e) {}
-  $('tkLegend').addEventListener('toggle', function () { try { localStorage.setItem('tkLegend', this.open ? '1' : '0'); } catch (e) {} });
-  $('tkClearF').addEventListener('click', function () { $('tkDueF').value = ''; $('tkStatF').value = ''; $('tkSort').value = 'due'; $('tkQ').value = ''; render(); });
   $('tkList').addEventListener('change', function (e) {
     var c = e.target.closest('[data-done]'); if (!c) return;
     var id = c.getAttribute('data-done');
@@ -1655,13 +1684,10 @@
     var box = document.createElement('div');
     box.id = 'uTaskBox';
     box.innerHTML = '<label>タスク表</label><div class="checks"><label><input type="checkbox" id="uSeeAll"> 全員のタスクを見られる（理事長など）</label>' +
-      '<label><input type="checkbox" id="uCanAssign"> タスクを依頼できる（同じカテゴリの人に。上長など）</label></div>' +
-      '<label for="uMm">Mattermost のユーザー名（@ は付けない・任意）</label><input type="text" id="uMm" autocapitalize="off" placeholder="例：kasuga">' +
+      '<label><input type="checkbox" id="uCanAssign"> タスクを依頼できる（同じカテゴリの人に。役割が「管理者」の人は付けなくても依頼できる）</label></div>' +
       '<label for="uTaskVis">この人のタスクの、いつもの公開先</label><select id="uTaskVis" style="width:100%;padding:10px;border:1px solid var(--line);border-radius:6px;font:inherit">' +
       '<option value="self">担当者と頼んだ人だけ</option><option value="cats">カテゴリの人にも見せる</option></select>' +
-      '<div class="checks hidden" id="uTaskCats"></div><p class="hint" style="margin:4px 0 0">新しいタスクを登録するときの初期値です（例：事務長のタスクは事務部門の人に見せる）。タスクごとに変えられます。</p>' +
-      '<label style="margin-top:10px">この人が、いつもタスクを見られる人</label><div class="checks" id="uSeeOf"></div>' +
-      '<p class="hint" style="margin:4px 0 0">チェックした人が担当か頼んだ人のタスクは、公開先に関係なく全部見えます（例：事務長に照屋さんをチェック）。お互いに見るときは、相手の方にもチェックします。</p>';
+      '<div class="checks hidden" id="uTaskCats"></div><p class="hint" style="margin:4px 0 0">新しいタスクを登録するときの初期値です（例：事務長のタスクは事務部門の人に見せる）。タスクごとに変えられます。</p>';
     msg.parentNode.insertBefore(box, msg);
     $('uTaskVis').addEventListener('change', function () { $('uTaskCats').classList.toggle('hidden', this.value !== 'cats'); });
   })();
@@ -1670,37 +1696,22 @@
     prevOpenUser(u);
     $('uSeeAll').checked = !!(u && u.seeAllTasks);
     $('uCanAssign').checked = !!(u && u.canAssignTasks);
-    $('uMm').value = (u && u.mmUsername) || '';
     $('uTaskVis').value = (u && u.taskVis === 'cats') ? 'cats' : 'self';
     var sel = (u && u.taskVisCats) || [];
     $('uTaskCats').innerHTML = state.cats.map(function (c) {
       return '<label><input type="checkbox" value="' + esc(c.id) + '"' + (sel.indexOf(c.id) >= 0 ? ' checked' : '') + '> ' + esc(c.name) + '</label>'; }).join('') || '<span class="hint">カテゴリがありません</span>';
     $('uTaskCats').classList.toggle('hidden', $('uTaskVis').value !== 'cats');
-    var seeOf = ((u && u.seeTasksOf) || []).map(function (x) { return String(x).toLowerCase(); });
-    var others = (state.users || []).filter(function (x) { return !u || x.id.toLowerCase() !== u.id.toLowerCase(); });
-    $('uSeeOf').innerHTML = others.map(function (x) {
-      return '<label><input type="checkbox" value="' + esc(x.id) + '"' + (seeOf.indexOf(x.id.toLowerCase()) >= 0 ? ' checked' : '') + '> ' + esc(x.name) + '</label>'; }).join('') || '<span class="hint">ほかのユーザーがいません</span>';
   };
-  window.saveUser = function () {
-    var u = state.editingUser;
-    var data = {
-      id: $('uId').value.trim(),
-      name: $('uName').value.trim(),
-      role: document.querySelector('input[name=uRole]:checked').value,
-      cats: Array.prototype.map.call(document.querySelectorAll('#uCats input:checked'), function (c) { return c.value; }),
+  // 保存するときに、タスク表の設定を足す（保存そのものは users_ext.html）
+  window.userExtra = window.userExtra || [];
+  window.userExtra.push(function () {
+    return {
       seeAllTasks: $('uSeeAll').checked,
       canAssignTasks: $('uCanAssign').checked,
-      mmUsername: $('uMm').value.trim(),
       taskVis: $('uTaskVis').value,
-      taskVisCats: Array.prototype.map.call(document.querySelectorAll('#uTaskCats input:checked'), function (c) { return c.value; }),
-      seeTasksOf: Array.prototype.map.call(document.querySelectorAll('#uSeeOf input:checked'), function (c) { return c.value; })
+      taskVisCats: Array.prototype.map.call(document.querySelectorAll('#uTaskCats input:checked'), function (c) { return c.value; })
     };
-    call('apiSaveUser', [state.token, data, !u], function (res) {
-      closeDialog('userDialog');
-      if (res.tempPassword) showTempPw(data, res.tempPassword);
-      loadAdmin();
-    }, 'userMsg');
-  };
+  });
   // ユーザー一覧に「全タスク閲覧」の目印
   var prevRenderUsers = window.renderUsers;
   window.renderUsers = function () {
@@ -1710,11 +1721,7 @@
     list.forEach(function (u, i) {
       if (!rows[i] || !rows[i].children[1]) return;
       if (u.seeAllTasks) rows[i].children[1].insertAdjacentHTML('beforeend', ' <span class="tag admin">全タスク閲覧</span>');
-      if (u.canAssignTasks && u.role !== ROLE_ADMIN) rows[i].children[1].insertAdjacentHTML('beforeend', ' <span class="tag">依頼できる</span>');
-      (u.seeTasksOf || []).forEach(function (id) {
-        var o = state.users.filter(function (x) { return x.id.toLowerCase() === String(id).toLowerCase(); })[0];
-        if (o) rows[i].children[1].insertAdjacentHTML('beforeend', ' <span class="tag">' + esc(o.name) + 'さんのタスクが見える</span>');
-      });
+      if (u.canAssignTasks && u.role !== '理事' && u.role !== '管理者') rows[i].children[1].insertAdjacentHTML('beforeend', ' <span class="tag">依頼できる</span>');
     });
   };
 })();
@@ -1761,6 +1768,21 @@
     };
     var homeBtn = document.querySelector('#appHeader .row button');
     if (homeBtn && homeBtn.textContent.trim() === 'ホーム') homeBtn.classList.add('hidden');
+  })();
+</script>
+
+<!-- 本番の画面だけに入れる（build.py が dist/ にだけ入れる）2026-11-19
+     本番の画面が GitHub の test/ フォルダに置かれたら、止めて知らせる（試し用の場所から本番のデータに入らないように） -->
+<script>
+  (function () {
+    if (!/\/test\//.test(location.pathname)) return;
+    var stop = document.createElement('div');
+    stop.id = 'placeStop';
+    stop.setAttribute('style', 'position:fixed;inset:0;z-index:9999;background:#1d2939;color:#fff;display:flex;align-items:center;justify-content:center;padding:24px;text-align:center;font-size:17px;line-height:1.8;font-weight:700');
+    stop.innerHTML = '<div>これは<u>本番</u>の画面です。試し用の場所（test/）に置かれているため、止めています。<br>' +
+      '<span style="font-size:14px;font-weight:400">test/ フォルダには、ZIP の <b>supabase/dist-test/</b> の shinsei.html・tasks.html を上げてください。</span></div>';
+    document.body.appendChild(stop);
+    document.querySelectorAll('#view-login input, #view-login button').forEach(function (el) { el.disabled = true; });
   })();
 </script>
 
