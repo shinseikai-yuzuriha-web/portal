@@ -1,0 +1,1856 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>真成会ポータル</title>
+<script>
+  // ===== ここに Supabase の2つを貼る（Project Settings → API） ===================
+  var SUPABASE_URL = "https://wotcffijcrgkqpyagble.supabase.co";          // Project URL
+  var SUPABASE_ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6IndvdGNmZmlqY3Jna3FweWFnYmxlIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTUwNDY0NTUsImV4cCI6MjExMDYyMjQ1NX0.p02cIYTKHrlFcAuGLoqN9tlKGPFBd093X536s9pdOKE";      // anon public（または Publishable）キー
+  // ※ service_role（Secret）キーは絶対に貼らないこと
+  // ============================================================================
+
+  // GAS の google.script.run と同じ書き方で、Supabase の api_ 関数を呼ぶ
+  (function () {
+    function snake(n) { return n.replace(/[A-Z]/g, function (c) { return '_' + c.toLowerCase(); }); }
+    function baseUrl() {
+      // 余分な空白や、うっかり付けた /rest/v1 などを取り除く
+      return String(SUPABASE_URL).trim().replace(/\/+$/, '').replace(/\/(rest|auth)\/v1.*$/, '');
+    }
+    /** つながらなかった理由を、画面に出せる言葉にする */
+    function explain(status, body, fnName) {
+      var b = body || {};
+      var code = b.code || '', msg = String(b.message || b.msg || b.error || '');
+      var head = '接続エラー（' + (status ? 'HTTP ' + status : 'ネットワーク') + (code ? '・' + code : '') + '）：';
+      if (!status) return head + 'Supabase に届きませんでした。SUPABASE_URL が「https://〇〇〇.supabase.co」の形か、インターネットにつながっているか確認してください。';
+      if (status === 401 || /api ?key|jwt|secret/i.test(msg)) {
+        if (/secret/i.test(msg)) return head + 'Secret キーが貼られています。anon public（または Publishable）キーに替えてください。';
+        return head + 'キーが受け付けられませんでした。SUPABASE_ANON_KEY に anon public（または Publishable）キーを、前後の空白なしで貼り直してください。';
+      }
+      if (code === 'PGRST202' || (status === 404 && /function|schema cache/i.test(msg))) {
+        return head + '関数「' + fnName + '」が見つかりません。SQL Editor（上の選択欄がデータベースになっていること）で portal.sql をもう一度「Run」してください。';
+      }
+      if (status === 404) return head + 'つなぎ先が見つかりません。SUPABASE_URL の打ち間違い、または Project Settings → Data API が「有効」になっているか確認してください。';
+      if (code === '42501' || status === 403) return head + '関数を呼ぶ許可がありません。portal.sql をもう一度「Run」してください。';
+      return head + (msg || '原因がわかりませんでした') ;
+    }
+    function runner(ok, ng) {
+      return new Proxy({}, {
+        get: function (_, k) {
+          if (k === 'withSuccessHandler') return function (f) { return runner(f, ng); };
+          if (k === 'withFailureHandler') return function (f) { return runner(ok, f); };
+          return function () {
+            var args = Array.prototype.slice.call(arguments);
+            var fnName = snake(String(k));
+            var key = String(SUPABASE_ANON_KEY).trim();
+            var headers = { 'apikey': key, 'Content-Type': 'application/json' };
+            if (/^eyJ/.test(key)) headers.Authorization = 'Bearer ' + key;
+            var fail = function (status, body) {
+              var m = explain(status, body, fnName);
+              console.error(m, body);
+              // 画面に理由を出す（ログイン画面などのメッセージ欄に表示される）
+              if (ok) ok({ ok: false, message: m }); else if (ng) ng(new Error(m));
+            };
+            fetch(baseUrl() + '/rest/v1/rpc/' + fnName, {
+              method: 'POST', headers: headers, body: JSON.stringify({ a: args })
+            }).then(function (r) {
+              return r.text().then(function (t) {
+                var j = null; try { j = JSON.parse(t); } catch (e) { j = { message: t }; }
+                if (!r.ok) { fail(r.status, j); return; }
+                if (ok) ok(j);
+              });
+            }, function () { fail(0, null); });
+          };
+        }
+      });
+    }
+    window.google = { script: { run: runner(null, null) } };
+  })();
+</script>
+
+<base target="_top">
+<meta charset="utf-8">
+<!-- ポータル全体のデザイン（米須さん作成・2026-11-13）。新しい版を作るときはこれを使う -->
+<style>
+  :root {
+    /* 最先端SaaSのトーン（Stripe / Vercelライクなネイビー＆パープルインディゴ） */
+    --bg: #f8fafc; 
+    --card: #ffffff; 
+    --text: #0f172a; 
+    --muted: #64748b;
+    --line: #e2e8f0; 
+    --primary: #6366f1; 
+    --primary-text: #ffffff;
+    --danger: #ef4444; 
+    --warn-bg: #fffbeb; 
+    --warn-line: #fde68a; 
+    --ok-bg: #f0fdf4;
+
+    /* PRO仕様のアニメーション・影・グラデーション用変数 */
+    --primary-hover: #4f46e5;
+    --primary-light: #eef2ff;
+    --primary-grad: linear-gradient(135deg, #6366f1 0%, #4f46e5 100%);
+    --shadow-sm: 0 1px 3px 0 rgba(0,0,0,0.05), 0 1px 2px 0 rgba(0,0,0,0.03);
+    --shadow-md: 0 4px 12px -2px rgba(15, 23, 42, 0.08), 0 2px 6px -1px rgba(15, 23, 42, 0.04);
+    --shadow-lg: 0 20px 25px -5px rgba(15, 23, 42, 0.1), 0 8px 10px -6px rgba(15, 23, 42, 0.04);
+    --radius-sm: 8px;
+    --radius-md: 14px;
+    --radius-lg: 24px;
+    --transition: all 0.25s cubic-bezier(0.16, 1, 0.3, 1);
+  }
+
+  * { box-sizing: border-box; }
+
+  body { 
+    margin: 0; 
+    background: var(--bg); 
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Noto Sans JP", sans-serif;
+    font-size: 14px; 
+    line-height: 1.6; 
+    -webkit-font-smoothing: antialiased;
+    letter-spacing: -0.01em;
+  }
+
+  /* 最先端ヘッダー（グラスモーフィズム） */
+  header { 
+    background: rgba(255, 255, 255, 0.75); 
+    backdrop-filter: blur(16px);
+    -webkit-backdrop-filter: blur(16px);
+    border-bottom: 1px solid rgba(226, 232, 240, 0.8); 
+    padding: 14px 28px;
+    display: flex; 
+    align-items: center; 
+    justify-content: space-between; 
+    gap: 16px;
+    box-shadow: var(--shadow-sm);
+    position: sticky;
+    top: 0;
+    z-index: 5;
+  }
+  header h1 { 
+    font-size: 18px; 
+    font-weight: 800;
+    margin: 0; 
+    background: linear-gradient(135deg, #0f172a 0%, #334155 100%);
+    -webkit-background-clip: text;
+    -webkit-text-fill-color: transparent;
+    letter-spacing: -0.03em;
+  }
+  header .who { 
+    font-size: 12px; 
+    color: var(--muted);
+    font-weight: 600;
+    background: rgba(241, 245, 249, 0.8);
+    padding: 5px 14px;
+    border-radius: 9999px;
+    border: 1px solid rgba(226, 232, 240, 0.6);
+  }
+
+  /* メインレイアウト */
+  main { 
+    max-width: 1040px; 
+    margin: 0 auto; 
+    padding: 36px 20px 60px; 
+  }
+
+  /* 洗練されたカードデザイン */
+  .card { 
+    background: var(--card); 
+    border: 1px solid rgba(226, 232, 240, 0.8); 
+    border-radius: var(--radius-md); 
+    padding: 32px; 
+    margin-bottom: 24px;
+    box-shadow: var(--shadow-md);
+    transition: var(--transition);
+  }
+  .narrow { 
+    max-width: 420px; 
+    margin: 70px auto; 
+  }
+
+  /* 見出し・ラベル */
+  h2 { 
+    font-size: 20px; 
+    font-weight: 800;
+    margin: 0 0 20px; 
+    color: var(--text);
+    letter-spacing: -0.02em;
+  }
+  label { 
+    display: block; 
+    font-size: 12px; 
+    font-weight: 700;
+    color: #475569; 
+    margin: 16px 0 6px; 
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+  }
+
+  /* 入力フォーム（最先端リングエフェクト） */
+  input[type=text], input[type=password], input[type=date], select, textarea { 
+    width: 100%; 
+    padding: 11px 16px; 
+    border: 1px solid var(--line);
+    border-radius: var(--radius-sm); 
+    font-size: 14px; 
+    font-family: inherit;
+    color: var(--text);
+    background: #f8fafc;
+    transition: var(--transition);
+    outline: none;
+  }
+  input[type=text]:focus, input[type=password]:focus, input[type=date]:focus, select:focus, textarea:focus {
+    background: var(--card);
+    border-color: var(--primary);
+    box-shadow: 0 0 0 4px rgba(99, 102, 241, 0.15);
+  }
+  textarea { 
+    min-height: 90px; 
+    resize: vertical;
+  }
+  select {
+    cursor: pointer;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' fill='none' viewBox='0 0 24 24' stroke='%2364748b'%3E%3Cpath stroke-linecap='round' stroke-linejoin='round' stroke-width='2.5' d='M19 9l-7 7-7-7'%3E%3C/path%3E%3C/svg%3E");
+    background-repeat: no-repeat;
+    background-position: right 14px center;
+    background-size: 16px;
+    padding-right: 40px;
+    appearance: none;
+  }
+
+  /* ボタン（スタイリッシュな立体感） */
+  button { 
+    font-family: inherit;
+    font-size: 13px;
+    font-weight: 700; 
+    padding: 9px 18px; 
+    border-radius: var(--radius-sm); 
+    border: 1px solid var(--line);
+    background: var(--card); 
+    color: var(--text); 
+    cursor: pointer; 
+    transition: var(--transition);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+  }
+  button:hover:not(:disabled) {
+    background: #f1f5f9;
+    border-color: #cbd5e1;
+    transform: translateY(-1px);
+  }
+  button.primary { 
+    background: var(--primary-grad); 
+    color: var(--primary-text); 
+    border: none; 
+    box-shadow: 0 4px 12px rgba(99, 102, 241, 0.25);
+  }
+  button.primary:hover:not(:disabled) {
+    background: linear-gradient(135deg, #4f46e5 0%, #4338ca 100%);
+    box-shadow: 0 6px 16px rgba(99, 102, 241, 0.35);
+    transform: translateY(-2px);
+  }
+  button.danger { 
+    color: var(--danger); 
+    border-color: #fecaca; 
+    background: #fff5f5; 
+  }
+  button.danger:hover:not(:disabled) {
+    background: #fee2e2;
+    border-color: var(--danger);
+  }
+  button.small { 
+    padding: 6px 12px; 
+    font-size: 12px; 
+    border-radius: 6px;
+  }
+  button:disabled { 
+    opacity: 0.4; 
+    cursor: not-allowed; 
+  }
+
+  /* レイアウト補助 */
+  .full { width: 100%; margin-top: 24px; padding: 13px; font-size: 14px; }
+  .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+  .spacer { flex: 1; }
+  .hint { font-size: 12px; color: var(--muted); margin-top: 6px; line-height: 1.5; }
+
+  /* メッセージ表示 */
+  .msg { 
+    padding: 12px 16px; 
+    border-radius: var(--radius-sm); 
+    margin: 16px 0 0; 
+    font-size: 13px; 
+    font-weight: 600;
+    display: none; 
+    line-height: 1.5;
+  }
+  .msg.error { 
+    display: block; 
+    background: #fef2f2; 
+    color: var(--danger); 
+    border: 1px solid #fecaca;
+  }
+  .msg.info { 
+    display: block; 
+    background: var(--ok-bg); 
+    color: #166534; 
+    border: 1px solid #bbf7d0;
+  }
+
+  /* カテゴリカード（グラバー感） */
+  .grid { 
+    display: grid; 
+    grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); 
+    gap: 18px; 
+  }
+  .cat { 
+    border: 1px solid var(--line); 
+    border-radius: var(--radius-md); 
+    padding: 24px; 
+    background: var(--card); 
+    transition: var(--transition);
+  }
+  .cat b { 
+    display: block; 
+    font-size: 16px; 
+    font-weight: 700;
+    margin-bottom: 6px;
+    color: var(--text);
+  }
+  .cat.link { cursor: pointer; }
+  .cat.link:hover { 
+    border-color: var(--primary); 
+    box-shadow: var(--shadow-lg);
+    transform: translateY(-4px);
+  }
+
+  /* タブ */
+  .tabs { 
+    display: flex; 
+    gap: 8px; 
+    border-bottom: 1px solid var(--line); 
+    margin-bottom: 24px; 
+    flex-wrap: wrap; 
+  }
+  .tabs button { 
+    border: none; 
+    border-bottom: 2px solid transparent; 
+    border-radius: 0; 
+    background: none; 
+    padding: 10px 18px;
+    color: var(--muted);
+    font-weight: 600;
+  }
+  .tabs button:hover {
+    color: var(--text);
+    background: none;
+  }
+  .tabs button.active { 
+    border-bottom-color: var(--primary); 
+    color: var(--primary); 
+    font-weight: 700; 
+    background: none;
+  }
+
+  /* テーブル（モダンミニマル） */
+  .tablewrap { 
+    overflow-x: auto; 
+    border: 1px solid var(--line);
+    border-radius: var(--radius-sm);
+    margin-top: 10px;
+  }
+  table { 
+    border-collapse: collapse; 
+    width: 100%; 
+    font-size: 13px; 
+  }
+  th, td { 
+    border-bottom: 1px solid var(--line); 
+    padding: 14px 18px; 
+    text-align: left; 
+    vertical-align: middle; 
+    white-space: nowrap; 
+  }
+  th { 
+    background: #f8fafc;
+    color: var(--muted); 
+    font-weight: 700; 
+    font-size: 11px; 
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+  }
+  tr:last-child td { border-bottom: none; }
+  tr:hover td { background: #f8fafc; }
+
+  /* タグ・ピルバッジ */
+  .tag { 
+    display: inline-block; 
+    padding: 3px 10px; 
+    border-radius: 9999px; 
+    background: #f1f5f9; 
+    color: #475569;
+    font-size: 11px; 
+    font-weight: 700;
+    margin: 1px 2px; 
+  }
+  .tag.admin { 
+    background: var(--primary-light); 
+    color: var(--primary); 
+  }
+  .tag.stopped { 
+    background: #fef2f2; 
+    color: var(--danger); 
+  }
+  .badge { 
+    display: inline-block; 
+    min-width: 18px; 
+    padding: 0 6px; 
+    margin-left: 6px; 
+    border-radius: 9999px; 
+    background: var(--danger); 
+    color: #fff; 
+    font-size: 10px; 
+    font-weight: 800; 
+    line-height: 18px; 
+    text-align: center; 
+  }
+  .newtag { 
+    display: inline-block; 
+    padding: 2px 8px; 
+    border-radius: 6px; 
+    background: #fef2f2; 
+    color: var(--danger); 
+    font-size: 11px; 
+    font-weight: 700; 
+    margin-right: 6px; 
+    border: 1px solid #fecaca;
+  }
+  .newtag.rep { 
+    background: var(--primary-light); 
+    color: var(--primary); 
+    border-color: #c7d2fe;
+  }
+
+  /* チェックボックス・ラジオボタン */
+  .checks label, .radio label { 
+    display: inline-flex; 
+    align-items: center; 
+    gap: 8px; 
+    color: var(--text); 
+    font-size: 14px; 
+    font-weight: 500;
+    cursor: pointer;
+  }
+  .checks label { margin: 8px 0; display: flex; }
+  .radio label { margin: 6px 20px 6px 0; }
+  input[type=checkbox], input[type=radio] {
+    accent-color: var(--primary);
+    width: 16px;
+    height: 16px;
+    margin: 0;
+    cursor: pointer;
+  }
+
+  /* 高級感のあるモーダル（極上ブラー） */
+  .overlay { 
+    position: fixed; 
+    inset: 0; 
+    background: rgba(15, 23, 42, 0.55); 
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+    display: none; 
+    align-items: flex-start; 
+    justify-content: center; 
+    padding: 60px 16px; 
+    overflow-y: auto; 
+    z-index: 10; 
+  }
+  .overlay.show { display: flex; }
+  .dialog { 
+    background: var(--card); 
+    border-radius: var(--radius-lg); 
+    padding: 36px; 
+    width: 100%; 
+    max-width: 480px; 
+    box-shadow: var(--shadow-lg);
+    border: 1px solid rgba(255,255,255,0.8);
+    animation: dialogPop 0.3s cubic-bezier(0.16, 1, 0.3, 1);
+  }
+
+  @keyframes dialogPop {
+    from { opacity: 0; transform: translateY(-12px) scale(0.96); }
+    to { opacity: 1; transform: translateY(0) scale(1); }
+  }
+
+  .pwbox { 
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; 
+    font-size: 26px; 
+    font-weight: 800;
+    letter-spacing: 4px; 
+    text-align: center; 
+    padding: 18px; 
+    background: var(--warn-bg); 
+    border: 2px dashed var(--warn-line); 
+    border-radius: var(--radius-sm); 
+    margin: 20px 0; 
+    color: #d97706;
+    user-select: all; 
+  }
+
+  /* ファイルリスト・パンくず */
+  .crumbs { 
+    font-size: 13px; 
+    font-weight: 600;
+    margin-bottom: 20px; 
+    color: var(--muted);
+  }
+  .crumbs a { 
+    color: var(--primary); 
+    cursor: pointer; 
+    text-decoration: none; 
+    font-weight: 700;
+  }
+  .crumbs a:hover { text-decoration: underline; }
+  .flist { list-style: none; margin: 0; padding: 0; }
+  .flist li { 
+    display: flex; 
+    align-items: center; 
+    gap: 14px; 
+    padding: 14px 12px; 
+    border-bottom: 1px solid var(--line); 
+    transition: var(--transition);
+  }
+  .flist li:hover { background: #f8fafc; }
+  .flist li:last-child { border-bottom: none; }
+  .flist .ic { 
+    width: 40px; 
+    height: 28px;
+    line-height: 28px;
+    text-align: center; 
+    font-size: 10px; 
+    font-weight: 800; 
+    color: #fff; 
+    border-radius: 6px; 
+    flex: none; 
+    letter-spacing: 0.5px;
+    box-shadow: 0 2px 4px rgba(0,0,0,0.1);
+  }
+  .flist .nm { flex: 1; min-width: 0; overflow-wrap: anywhere; font-weight: 500; }
+  .flist .nm.folder { cursor: pointer; color: var(--primary); font-weight: 700; }
+  .flist .nm.folder:hover { text-decoration: underline; }
+  .flist .meta { font-size: 12px; color: var(--muted); white-space: nowrap; }
+  
+  .ic.folder { background: #f59e0b; } 
+  .ic.doc { background: #3b82f6; } 
+  .ic.sheet { background: #10b981; }
+  .ic.slide { background: #f97316; } 
+  .ic.pdf { background: #ef4444; } 
+  .ic.image { background: #a855f7; } 
+  .ic.file { background: #64748b; }
+
+  /* ビューア */
+  .viewer { max-width: 960px; height: calc(100vh - 100px); display: flex; flex-direction: column; }
+  .viewer .body { 
+    flex: 1; 
+    min-height: 0; 
+    margin-top: 16px; 
+    border: 1px solid var(--line); 
+    border-radius: var(--radius-sm); 
+    overflow: auto; 
+    background: #cbd5e1; 
+  }
+  .viewer iframe { width: 100%; height: 100%; border: 0; }
+  .viewer img { max-width: 100%; display: block; margin: 0 auto; }
+
+  /* タスクステータス・表示関連 */
+  .tstatus { 
+    display: inline-block; 
+    padding: 3px 12px; 
+    border-radius: 9999px; 
+    font-size: 11px; 
+    font-weight: 700;
+  }
+  .tstatus.s0 { background: #f1f5f9; color: #475569; } 
+  .tstatus.s1 { background: #fef3c7; color: #b45309; } 
+  .tstatus.s2 { background: var(--ok-bg); color: #15803d; }
+  .overdue { color: var(--danger); font-weight: 700; }
+  tr.done td { color: var(--muted); background: #fafafa; }
+  tr.done td .ttl { text-decoration: line-through; opacity: 0.6; }
+  .ttl { font-weight: 600; white-space: normal; color: var(--text); }
+  .tdetail { font-size: 12px; color: var(--muted); white-space: pre-wrap; margin-top: 4px; }
+  .scope .checks { margin-left: 20px; margin-top: 6px; }
+  .treport { 
+    margin-top: 8px; 
+    padding: 10px 14px; 
+    border-left: 3px solid var(--primary); 
+    background: #f8fafc; 
+    border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+    font-size: 12px; 
+    white-space: pre-wrap; 
+    color: #334155;
+  }
+
+  /* 非表示・ローディング (※機能維持用) */
+  .hidden { display: none !important; }
+  #loading { 
+    position: fixed; 
+    top: 0; 
+    left: 0; 
+    right: 0; 
+    height: 3px; 
+    background: var(--primary-grad); 
+    display: none; 
+    z-index: 20; 
+    animation: pulse 1.5s infinite;
+  }
+
+  @keyframes pulse {
+    0% { opacity: 0.5; }
+    50% { opacity: 1; }
+    100% { opacity: 0.5; }
+  }
+
+  /* 「body .sh-」で始まるスタイル（申請画面用） */
+  body .sh-form-group { margin-bottom: 20px; }
+  body .sh-label { display: block; font-weight: 700; margin-bottom: 6px; font-size: 13px; }
+  body .sh-input { width: 100%; padding: 11px 16px; border: 1px solid var(--line); border-radius: var(--radius-sm); }
+  body .sh-btn { background: var(--primary-grad); color: var(--primary-text); padding: 11px 22px; border: none; border-radius: var(--radius-sm); cursor: pointer; font-weight: 700; box-shadow: 0 4px 12px rgba(99, 102, 241, 0.25); }
+</style>
+
+</head>
+<body>
+<div id="loading"></div>
+
+<header id="appHeader" class="hidden">
+  <h1 id="appTitle"></h1>
+  <div class="row">
+    <span class="who" id="whoami"></span>
+    <button class="small" onclick="showView('home')">ホーム</button>
+    <button class="small hidden" id="adminBtn" onclick="openAdmin()">管理</button>
+    <button class="small" onclick="showView('changePw')">PW変更</button>
+    <button class="small" onclick="logout()">ログアウト</button>
+  </div>
+</header>
+
+<main>
+  <!-- ログイン -->
+  <section id="view-login" class="card narrow">
+    <h2 id="loginTitle"></h2>
+    <form onsubmit="login(event)">
+      <label for="loginId">ID</label>
+      <input type="text" id="loginId" autocomplete="username" autocapitalize="off">
+      <label for="loginPw">パスワード</label>
+      <input type="password" id="loginPw" autocomplete="current-password">
+      <button class="primary full" type="submit">ログイン</button>
+    </form>
+    <div class="msg" id="loginMsg"></div>
+  </section>
+
+  <!-- PW変更 -->
+  <section id="view-changePw" class="card narrow hidden">
+    <h2>パスワード変更</h2>
+    <p class="hint" id="mustChangeNote">初回ログインのため、パスワードを変更してください。</p>
+    <form onsubmit="changePw(event)">
+      <label for="oldPw">今のパスワード</label>
+      <input type="password" id="oldPw" autocomplete="current-password">
+      <label for="newPw">新しいパスワード（8文字以上・英字と数字を含む）</label>
+      <input type="password" id="newPw" autocomplete="new-password">
+      <label for="newPw2">新しいパスワード（確認）</label>
+      <input type="password" id="newPw2" autocomplete="new-password">
+      <button class="primary full" type="submit">変更する</button>
+    </form>
+    <div class="msg" id="pwMsg"></div>
+  </section>
+
+  <!-- ホーム -->
+  <section id="view-home" class="hidden">
+    <div class="card">
+      <h2>使えるカテゴリ</h2>
+      <div class="grid" id="myCats"></div>
+      <p class="hint" id="noCats"></p>
+    </div>
+  </section>
+
+  <!-- ファイル一覧 -->
+  <section id="view-files" class="hidden">
+    <div class="card">
+      <div class="crumbs" id="crumbs"></div>
+      <ul class="flist" id="fileList"></ul>
+      <p class="hint" id="filesEmpty"></p>
+      <p class="hint">見るだけの画面です。ファイルの追加・変更は管理者が行います。</p>
+    </div>
+  </section>
+
+  <!-- 管理 -->
+  <section id="view-admin" class="hidden">
+    <div class="card">
+      <div class="tabs">
+        <button id="tab-users" class="active" onclick="adminTab('users')">ユーザー</button>
+        <button id="tab-cats" onclick="adminTab('cats')">カテゴリ</button>
+        <button id="tab-log" onclick="adminTab('log')">操作ログ</button>
+      </div>
+
+      <div id="pane-users">
+        <div class="row" style="margin-bottom:8px">
+          <input type="text" id="userFilter" placeholder="ID・氏名で絞り込み" oninput="renderUsers()" style="max-width:240px">
+          <span class="spacer"></span>
+          <button class="primary" onclick="openUserDialog(null)">＋ ユーザー追加</button>
+        </div>
+        <div class="tablewrap"><table>
+          <thead><tr><th>ID</th><th>氏名</th><th>役割</th><th>カテゴリ</th><th>状態</th><th>最終ログイン</th><th></th></tr></thead>
+          <tbody id="userRows"></tbody>
+        </table></div>
+      </div>
+
+      <div id="pane-cats" class="hidden">
+        <div class="row" style="margin-bottom:8px">
+          <span class="hint">カテゴリ名はいつでも変えられます。削除すると、全ユーザーからそのカテゴリが外れます。</span>
+          <span class="spacer"></span>
+          <button class="primary" onclick="openCatDialog(null)">＋ カテゴリ追加</button>
+        </div>
+        <div class="tablewrap"><table>
+          <thead><tr><th>ID</th><th>名前</th><th>説明</th><th>フォルダ</th><th>人数</th><th></th></tr></thead>
+          <tbody id="catRows"></tbody>
+        </table></div>
+      </div>
+
+      <div id="pane-log" class="hidden">
+        <p class="hint">新しい順に最大200件</p>
+        <div class="tablewrap"><table>
+          <thead><tr><th>日時</th><th>操作者</th><th>操作</th><th>対象</th><th>詳細</th></tr></thead>
+          <tbody id="logRows"></tbody>
+        </table></div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<!-- ユーザー編集 -->
+<div class="overlay" id="userDialog">
+  <div class="dialog">
+    <h2 id="userDialogTitle"></h2>
+    <label for="uId">ID（半角英数字3〜30文字・後から変更不可）</label>
+    <input type="text" id="uId" autocapitalize="off">
+    <label for="uName">氏名</label>
+    <input type="text" id="uName">
+    <label>役割</label>
+    <div class="radio">
+      <label><input type="radio" name="uRole" value="一般" checked> 一般<small>自分の申請・タスクだけ</small></label>
+      <label><input type="radio" name="uRole" value="管理者"> 管理者<small>部署の上長。同じカテゴリの人の申請を見て承認する</small></label>
+      <label><input type="radio" name="uRole" value="理事"> 理事<small>全部の申請を見て承認・CSV・ユーザー管理・様式の設定</small></label>
+      <label><input type="radio" name="uRole" value="システム"> システム<small>ユーザー管理と様式の設定だけ（申請の中身は見ない）</small></label>
+    </div>
+    <label>カテゴリ（複数選べます）</label>
+    <div class="checks" id="uCats"></div>
+    <div class="msg" id="userMsg"></div>
+    <div class="row" style="margin-top:16px">
+      <button onclick="closeDialog('userDialog')">キャンセル</button>
+      <span class="spacer"></span>
+      <button class="primary" onclick="saveUser()">保存</button>
+    </div>
+  </div>
+</div>
+
+<!-- カテゴリ編集 -->
+<div class="overlay" id="catDialog">
+  <div class="dialog">
+    <h2 id="catDialogTitle"></h2>
+    <label for="cName">カテゴリ名</label>
+    <input type="text" id="cName">
+    <label for="cDesc">説明（任意）</label>
+    <input type="text" id="cDesc">
+    <label for="cFolder">ドライブのフォルダ（URLを貼り付け・任意）</label>
+    <input type="text" id="cFolder" placeholder="https://drive.google.com/drive/folders/...">
+    <p class="hint">フォルダは「システム管理用アカウント」に共有しておいてください。このカテゴリの人は、中身を見るだけできます。</p>
+    <div class="msg" id="catMsg"></div>
+    <div class="row" style="margin-top:16px">
+      <button onclick="closeDialog('catDialog')">キャンセル</button>
+      <span class="spacer"></span>
+      <button class="primary" onclick="saveCat()">保存</button>
+    </div>
+  </div>
+</div>
+
+<!-- 初期PW表示 -->
+<div class="overlay" id="pwDialog">
+  <div class="dialog">
+    <h2>初期パスワード</h2>
+    <p id="pwDialogFor"></p>
+    <div class="pwbox" id="pwDialogValue"></div>
+    <p class="hint">この画面を閉じると二度と表示されません。本人に直接渡してください。本人は初回ログイン時に変更します。</p>
+    <button class="primary full" onclick="closeDialog('pwDialog')">控えたので閉じる</button>
+  </div>
+</div>
+
+<!-- ファイル表示 -->
+<div class="overlay" id="viewerDialog">
+  <div class="dialog viewer">
+    <div class="row">
+      <b id="viewerName" style="overflow-wrap:anywhere"></b>
+      <span class="spacer"></span>
+      <a id="viewerDownload" download><button class="small">ダウンロード</button></a>
+      <button class="small" onclick="closeViewer()">閉じる</button>
+    </div>
+    <div class="body" id="viewerBody"></div>
+  </div>
+</div>
+
+<!-- 確認 -->
+<div class="overlay" id="confirmDialog">
+  <div class="dialog">
+    <h2 id="confirmTitle"></h2>
+    <p id="confirmText"></p>
+    <div class="row" style="margin-top:16px">
+      <button id="confirmCancel" onclick="closeDialog('confirmDialog')">やめる</button>
+      <span class="spacer"></span>
+      <button class="danger" id="confirmOk">実行する</button>
+    </div>
+  </div>
+</div>
+
+<script>
+  var APP_NAME = "真成会ポータル";
+  var ROLE_ADMIN = '管理者';
+  var state = { token: null, me: null, users: [], cats: [], editingUser: null, editingCat: null };
+
+  document.getElementById('appTitle').textContent = APP_NAME;
+  document.getElementById('loginTitle').textContent = APP_NAME + ' ログイン';
+
+  // ---- 共通 ----
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+  function $(id) { return document.getElementById(id); }
+  function setMsg(id, text, kind) { var el = $(id); el.textContent = text || ''; el.className = 'msg ' + (text ? (kind || 'error') : ''); }
+
+  /** サーバー関数を呼ぶ。失敗時の共通処理つき */
+  function call(fn, args, onOk, msgId) {
+    $('loading').style.display = 'block';
+    var runner = google.script.run
+      .withSuccessHandler(function (res) {
+        $('loading').style.display = 'none';
+        if (res && res.ok) { onOk(res); return; }
+        var m = (res && res.message) || 'エラーが発生しました';
+        if (res && res.relogin) { resetToLogin(m); return; }
+        if (msgId) setMsg(msgId, m); else alertBox(m);
+      })
+      .withFailureHandler(function (err) {
+        $('loading').style.display = 'none';
+        var m = '通信エラーが発生しました。もう一度お試しください。';
+        if (msgId) setMsg(msgId, m); else alertBox(m);
+        console.error(err);
+      });
+    runner[fn].apply(runner, args);
+  }
+
+  function alertBox(text) {
+    $('confirmTitle').textContent = 'お知らせ';
+    $('confirmText').textContent = text;
+    $('confirmOk').classList.add('hidden');
+    $('confirmCancel').textContent = '閉じる';
+    $('confirmDialog').classList.add('show');
+  }
+  function confirmBox(title, text, onOk) {
+    $('confirmTitle').textContent = title;
+    $('confirmText').textContent = text;
+    var ok = $('confirmOk');
+    ok.classList.remove('hidden');
+    $('confirmCancel').textContent = 'やめる';
+    ok.onclick = function () { closeDialog('confirmDialog'); onOk(); };
+    $('confirmDialog').classList.add('show');
+  }
+  function closeDialog(id) { $(id).classList.remove('show'); }
+
+  function showView(name) {
+    if (!state.me) name = 'login';
+    if (state.me && state.me.mustChange) name = 'changePw';
+    ['login', 'changePw', 'home', 'files', 'admin'].forEach(function (v) { $('view-' + v).classList.toggle('hidden', v !== name); });
+    $('appHeader').classList.toggle('hidden', !state.me);
+    if (name === 'changePw') {
+      $('mustChangeNote').classList.toggle('hidden', !(state.me && state.me.mustChange));
+      ['oldPw', 'newPw', 'newPw2'].forEach(function (i) { $(i).value = ''; });
+      setMsg('pwMsg', '');
+    }
+    if (name === 'home') renderHome();
+  }
+
+  function resetToLogin(message) {
+    state.token = null; state.me = null;
+    document.querySelectorAll('.overlay').forEach(function (o) { o.classList.remove('show'); });
+    showView('login');
+    setMsg('loginMsg', message || '');
+  }
+
+  // ---- ログイン ----
+  function login(e) {
+    e.preventDefault();
+    setMsg('loginMsg', '');
+    call('apiLogin', [$('loginId').value, $('loginPw').value], function (res) {
+      state.token = res.token;
+      setMe(res.me);
+      $('loginPw').value = '';
+      showView('home');
+    }, 'loginMsg');
+  }
+
+  function setMe(me) {
+    state.me = me;
+    $('whoami').textContent = me.name + '（' + me.role + '）';
+    $('adminBtn').classList.toggle('hidden', !(me.role === '理事' || me.role === 'システム'));
+  }
+
+  function logout() {
+    var t = state.token;
+    resetToLogin('ログアウトしました');
+    $('loginMsg').className = 'msg info';
+    if (t) google.script.run.apiLogout(t);
+  }
+
+  function changePw(e) {
+    e.preventDefault();
+    if ($('newPw').value !== $('newPw2').value) { setMsg('pwMsg', '新しいパスワードが一致しません'); return; }
+    call('apiChangePassword', [state.token, $('oldPw').value, $('newPw').value], function () {
+      call('apiMe', [state.token], function (res) {
+        setMe(res.me);
+        showView('home');
+      });
+    }, 'pwMsg');
+  }
+
+  // ---- ホーム ----
+  function renderHome() {
+    var cats = (state.me && state.me.categories) || [];
+    $('myCats').innerHTML = cats.map(function (c) {
+      return '<div class="cat' + (c.hasFolder ? ' link' : '') + '" data-cat="' + esc(c.id) + '"><b>' + esc(c.name) + '</b><span class="hint">' +
+        esc(c.desc || (c.hasFolder ? 'クリックで資料を見る' : 'まだ資料フォルダが設定されていません')) + '</span></div>';
+    }).join('');
+    $('noCats').textContent = cats.length ? '' : 'まだカテゴリが割り当てられていません。管理者に連絡してください。';
+  }
+
+  // ---- 管理画面 ----
+  function openAdmin() {
+    showView('admin');
+    adminTab('users');
+    loadAdmin();
+  }
+  function loadAdmin(cb) {
+    call('apiAdminData', [state.token], function (res) {
+      state.users = res.users; state.cats = res.categories;
+      renderUsers(); renderCats();
+      if (cb) cb();
+    });
+  }
+  function adminTab(name) {
+    ['users', 'cats', 'log'].forEach(function (t) {
+      $('tab-' + t).classList.toggle('active', t === name);
+      $('pane-' + t).classList.toggle('hidden', t !== name);
+    });
+    if (name === 'log') loadLog();
+  }
+  function catName(id) {
+    for (var i = 0; i < state.cats.length; i++) if (state.cats[i].id === id) return state.cats[i].name;
+    return id;
+  }
+
+  function renderUsers() {
+    var q = $('userFilter').value.trim().toLowerCase();
+    var rows = state.users.filter(function (u) {
+      return !q || u.id.toLowerCase().indexOf(q) >= 0 || u.name.toLowerCase().indexOf(q) >= 0;
+    });
+    $('userRows').innerHTML = rows.map(function (u) {
+      var isMe = u.id === state.me.id;
+      var stopped = u.status === '停止';
+      var cats = (u.role === '理事' || u.role === 'システム') ? '<span class="tag admin">すべて</span>'
+        : (u.cats.length ? u.cats.map(function (c) { return '<span class="tag">' + esc(catName(c)) + '</span>'; }).join('') : '<span class="hint">なし</span>');
+      return '<tr>' +
+        '<td>' + esc(u.id) + '</td>' +
+        '<td>' + esc(u.name) + (u.mustChange ? ' <span class="tag">初回PW未変更</span>' : '') + '</td>' +
+        '<td>' + (u.role === ROLE_ADMIN ? '<span class="tag admin">管理者</span>' : '一般') + '</td>' +
+        '<td style="white-space:normal">' + cats + '</td>' +
+        '<td>' + (stopped ? '<span class="tag stopped">停止</span>' : '有効') + '</td>' +
+        '<td>' + esc(u.lastLogin || '—') + '</td>' +
+        '<td class="row">' +
+          '<button class="small" data-act="edit" data-id="' + esc(u.id) + '">編集</button>' +
+          '<button class="small" data-act="reset" data-id="' + esc(u.id) + '">PW再発行</button>' +
+          (isMe ? '' : '<button class="small" data-act="' + (stopped ? 'resume' : 'stop') + '" data-id="' + esc(u.id) + '">' + (stopped ? '再開' : '停止') + '</button>' +
+                       '<button class="small danger" data-act="delete" data-id="' + esc(u.id) + '">削除</button>') +
+        '</td></tr>';
+    }).join('') || '<tr><td colspan="7" class="hint">該当なし</td></tr>';
+  }
+
+  $('userRows').addEventListener('click', function (e) {
+    var b = e.target.closest('button[data-act]');
+    if (!b) return;
+    var u = state.users.filter(function (x) { return x.id === b.getAttribute('data-id'); })[0];
+    if (!u) return;
+    var act = b.getAttribute('data-act');
+    if (act === 'edit') openUserDialog(u);
+    if (act === 'reset') confirmBox('PW再発行', u.name + ' さんのパスワードを再発行します。今のパスワードは使えなくなります。', function () {
+      call('apiResetPassword', [state.token, u.id], function (res) { showTempPw(u, res.tempPassword); loadAdmin(); });
+    });
+    if (act === 'stop') confirmBox('停止', u.name + ' さんを停止します。すぐにログインできなくなります（データは残ります）。', function () {
+      call('apiSetStatus', [state.token, u.id, '停止'], function () { loadAdmin(); });
+    });
+    if (act === 'resume') call('apiSetStatus', [state.token, u.id, '有効'], function () { loadAdmin(); });
+    if (act === 'delete') confirmBox('削除', u.name + '（' + u.id + '）を完全に削除します。元に戻せません。', function () {
+      call('apiDeleteUser', [state.token, u.id], function () { loadAdmin(); });
+    });
+  });
+
+  function openUserDialog(u) {
+    state.editingUser = u;
+    $('userDialogTitle').textContent = u ? 'ユーザー編集' : 'ユーザー追加';
+    $('uId').value = u ? u.id : '';
+    $('uId').disabled = !!u;
+    $('uName').value = u ? u.name : '';
+    var role = u ? u.role : '一般';
+    document.querySelectorAll('input[name=uRole]').forEach(function (r) { r.checked = r.value === role; });
+    $('uCats').innerHTML = state.cats.map(function (c) {
+      var on = u && u.cats.indexOf(c.id) >= 0;
+      return '<label><input type="checkbox" value="' + esc(c.id) + '"' + (on ? ' checked' : '') + '> ' + esc(c.name) + '</label>';
+    }).join('') || '<span class="hint">カテゴリがありません</span>';
+    setMsg('userMsg', '');
+    $('userDialog').classList.add('show');
+  }
+
+  function saveUser() {
+    var u = state.editingUser;
+    var data = {
+      id: $('uId').value.trim(),
+      name: $('uName').value.trim(),
+      role: document.querySelector('input[name=uRole]:checked').value,
+      cats: Array.prototype.map.call(document.querySelectorAll('#uCats input:checked'), function (c) { return c.value; })
+    };
+    call('apiSaveUser', [state.token, data, !u], function (res) {
+      closeDialog('userDialog');
+      if (res.tempPassword) showTempPw(data, res.tempPassword);
+      loadAdmin();
+    }, 'userMsg');
+  }
+
+  function showTempPw(u, pw) {
+    $('pwDialogFor').textContent = u.name + '（ID：' + u.id + '）';
+    $('pwDialogValue').textContent = pw;
+    $('pwDialog').classList.add('show');
+  }
+
+  // ---- カテゴリ ----
+  function renderCats() {
+    $('catRows').innerHTML = state.cats.map(function (c) {
+      var n = state.users.filter(function (u) { return u.cats.indexOf(c.id) >= 0; }).length;
+      return '<tr><td>' + esc(c.id) + '</td><td>' + esc(c.name) + '</td><td style="white-space:normal">' + esc(c.desc) + '</td><td>' + (c.folderId ? '設定済' : '<span class="hint">未設定</span>') + '</td><td>' + n + '</td>' +
+        '<td class="row"><button class="small" data-act="edit" data-id="' + esc(c.id) + '">編集</button>' +
+        '<button class="small danger" data-act="delete" data-id="' + esc(c.id) + '">削除</button></td></tr>';
+    }).join('') || '<tr><td colspan="6" class="hint">カテゴリがありません</td></tr>';
+  }
+
+  $('catRows').addEventListener('click', function (e) {
+    var b = e.target.closest('button[data-act]');
+    if (!b) return;
+    var c = state.cats.filter(function (x) { return x.id === b.getAttribute('data-id'); })[0];
+    if (!c) return;
+    if (b.getAttribute('data-act') === 'edit') openCatDialog(c);
+    else confirmBox('カテゴリ削除', '「' + c.name + '」を削除します。このカテゴリが付いている全員から外れます。', function () {
+      call('apiDeleteCategory', [state.token, c.id], function () { loadAdmin(); });
+    });
+  });
+
+  function openCatDialog(c) {
+    state.editingCat = c;
+    $('catDialogTitle').textContent = c ? 'カテゴリ編集' : 'カテゴリ追加';
+    $('cName').value = c ? c.name : '';
+    $('cDesc').value = c ? c.desc : '';
+    $('cFolder').value = c && c.folderId ? 'https://drive.google.com/drive/folders/' + c.folderId : '';
+    setMsg('catMsg', '');
+    $('catDialog').classList.add('show');
+  }
+
+  function saveCat() {
+    var c = state.editingCat;
+    var data = { id: c ? c.id : '', name: $('cName').value.trim(), desc: $('cDesc').value.trim(), folder: $('cFolder').value.trim() };
+    call('apiSaveCategory', [state.token, data, !c], function () {
+      closeDialog('catDialog');
+      loadAdmin(function () {
+        call('apiMe', [state.token], function (res) { setMe(res.me); });
+      });
+    }, 'catMsg');
+  }
+
+  // ---- ファイル（見るだけ） ----
+  var KIND_ICON = { folder: '📁', doc: 'DOC', sheet: 'XLS', slide: 'PPT', pdf: 'PDF', image: 'IMG', file: 'FILE', 'other-google': 'FILE' };
+  var fileState = { catId: null, viewerUrl: null };
+
+  $('myCats').addEventListener('click', function (e) {
+    var el = e.target.closest('.cat.link');
+    if (el) openFolder(el.getAttribute('data-cat'), null);
+  });
+
+  function openFolder(catId, folderId) {
+    fileState.catId = catId;
+    call('apiListFolder', [state.token, catId, folderId], function (res) {
+      showView('files');
+      $('crumbs').innerHTML = '<a data-home="1">ホーム</a>' + res.path.map(function (p, i) {
+        return ' ＞ ' + (i === res.path.length - 1 ? '<b>' + esc(p.name) + '</b>' : '<a data-folder="' + esc(p.id) + '">' + esc(p.name) + '</a>');
+      }).join('');
+      var items = res.folders.map(function (f) {
+        return '<li><span class="ic folder">📁</span><span class="nm folder" data-folder="' + esc(f.id) + '">' + esc(f.name) + '</span><span class="meta">' + esc(f.updated) + '</span></li>';
+      }).concat(res.files.map(function (f) {
+        var canOpen = f.kind !== 'other-google';
+        return '<li><span class="ic ' + esc(f.kind === 'other-google' ? 'file' : f.kind) + '">' + esc(KIND_ICON[f.kind] || 'FILE') + '</span>' +
+          '<span class="nm">' + esc(f.name) + '</span>' +
+          '<span class="meta">' + esc(f.updated) + '</span>' +
+          (canOpen ? '<button class="small" data-file="' + esc(f.id) + '" data-name="' + esc(f.name) + '">開く</button>' : '<span class="meta">開けません</span>') + '</li>';
+      }));
+      $('fileList').innerHTML = items.join('');
+      $('filesEmpty').textContent = items.length ? '' : 'このフォルダは空です。';
+    });
+  }
+
+  $('crumbs').addEventListener('click', function (e) {
+    var a = e.target.closest('a');
+    if (!a) return;
+    if (a.getAttribute('data-home')) showView('home');
+    else openFolder(fileState.catId, a.getAttribute('data-folder'));
+  });
+
+  $('fileList').addEventListener('click', function (e) {
+    var f = e.target.closest('[data-folder]');
+    if (f) { openFolder(fileState.catId, f.getAttribute('data-folder')); return; }
+    var b = e.target.closest('button[data-file]');
+    if (b) openFile(b.getAttribute('data-file'), b.getAttribute('data-name'));
+  });
+
+  function openFile(fileId, label) {
+    call('apiGetFile', [state.token, fileState.catId, fileId], function (res) {
+      var bin = atob(res.base64);
+      var bytes = new Uint8Array(bin.length);
+      for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      if (fileState.viewerUrl) URL.revokeObjectURL(fileState.viewerUrl);
+      var url = URL.createObjectURL(new Blob([bytes], { type: res.mimeType }));
+      fileState.viewerUrl = url;
+      $('viewerName').textContent = res.name;
+      $('viewerDownload').href = url;
+      $('viewerDownload').setAttribute('download', res.name);
+      var body = $('viewerBody');
+      if (res.mimeType === 'application/pdf') body.innerHTML = '<iframe src="' + url + '"></iframe>';
+      else if (/^image\//.test(res.mimeType)) body.innerHTML = '<img src="' + url + '" alt="">';
+      else body.innerHTML = '<p style="padding:20px">このファイルは画面に表示できません。「ダウンロード」から開いてください。</p>';
+      $('viewerDialog').classList.add('show');
+    });
+  }
+
+  function closeViewer() {
+    closeDialog('viewerDialog');
+    $('viewerBody').innerHTML = '';
+    if (fileState.viewerUrl) { URL.revokeObjectURL(fileState.viewerUrl); fileState.viewerUrl = null; }
+  }
+
+  // ---- ログ ----
+  function loadLog() {
+    call('apiGetLog', [state.token, 200], function (res) {
+      $('logRows').innerHTML = res.logs.map(function (l) {
+        return '<tr><td>' + esc(l.at) + '</td><td>' + esc(l.by) + '</td><td>' + esc(l.action) + '</td><td>' + esc(l.target) + '</td><td style="white-space:normal">' + esc(l.detail) + '</td></tr>';
+      }).join('') || '<tr><td colspan="5" class="hint">ログはまだありません</td></tr>';
+    });
+  }
+
+  showView('login');
+</script>
+<!-- ユーザー管理の追加（Supabase 版だけ。build.py が全部の画面に入れる）2026-12-07
+     役割4つ（理事・管理者・システム・一般）、役職（承認の流れに使う）、Mattermost のユーザー名
+     ほかの部品（tasks.html など）は window.userExtra に「保存するときに足す値」を返す関数を足す -->
+<style>
+  .tag.riji { background: #eef0ff; color: #3d3fb8; }
+  .tag.kanri { background: #e9f7ef; color: #1e7a45; }
+  .tag.sys { background: #fff4e0; color: #8a5a00; }
+  .tag.post { background: #f3f4f6; color: #333; }
+  #userDialog .radio label small { display: block; color: var(--muted); font-size: 11px; margin-left: 24px; }
+  #catDialog #cOrgBox .hint { display: block; }
+</style>
+<script>
+(function () {
+  var ROLE_TAG = { '理事': 'riji', '管理者': 'kanri', 'システム': 'sys' };
+  window.userExtra = window.userExtra || [];
+  state.posts = [];
+
+  // 管理画面のデータを読むとき、役職の一覧も受け取る
+  window.loadAdmin = function (cb) {
+    call('apiAdminData', [state.token], function (res) {
+      state.users = res.users; state.cats = res.categories; state.posts = res.posts || []; state.meRole = res.meRole || state.me.role;
+      renderUsers(); renderCats();
+      if (cb) cb();
+    });
+  };
+
+  // ユーザー編集に「役職」と「Mattermost のユーザー名」を足す
+  (function () {
+    var msg = $('userMsg');
+    var box = document.createElement('div');
+    box.id = 'uExtBox';
+    box.innerHTML = '<label>役職（承認の流れに使う・付けられるのは理事だけ）</label><div class="checks" id="uPosts"></div>' +
+      '<label for="uMm">Mattermost のユーザー名（@ は付けない・任意。申請・タスクのお知らせに使う）</label><input type="text" id="uMm" autocapitalize="off" placeholder="例：kasuga">';
+    msg.parentNode.insertBefore(box, msg);
+  })();
+  var prevOpen = window.openUserDialog;
+  window.openUserDialog = function (u) {
+    prevOpen(u);
+    var riji = state.me.role === '理事';
+    // システムの人は、理事にする・理事から外す・役職を変えることはできない
+    document.querySelectorAll('input[name=uRole]').forEach(function (r) {
+      r.disabled = !riji && (r.value === '理事' || (u && u.role === '理事'));
+    });
+    var mine = (u && u.posts) || [];
+    $('uPosts').innerHTML = (state.posts || []).map(function (p) {
+      return '<label><input type="checkbox" value="' + esc(p) + '"' + (mine.indexOf(p) >= 0 ? ' checked' : '') + (riji ? '' : ' disabled') + '> ' + esc(p) + '</label>';
+    }).join('') || '<span class="hint">役職がありません（申請の「様式の設定」で作れます）</span>';
+    $('uMm').value = (u && u.mmUsername) || '';
+  };
+  window.saveUser = function () {
+    var u = state.editingUser;
+    var data = {
+      id: $('uId').value.trim(),
+      name: $('uName').value.trim(),
+      role: document.querySelector('input[name=uRole]:checked').value,
+      cats: Array.prototype.map.call(document.querySelectorAll('#uCats input:checked'), function (c) { return c.value; }),
+      mmUsername: $('uMm').value.trim()
+    };
+    if (state.me.role === '理事') data.posts = Array.prototype.map.call(document.querySelectorAll('#uPosts input:checked'), function (c) { return c.value; });
+    window.userExtra.forEach(function (f) { var x = f(); for (var k in x) data[k] = x[k]; });
+    call('apiSaveUser', [state.token, data, !u], function (res) {
+      closeDialog('userDialog');
+      if (res.tempPassword) showTempPw(data, res.tempPassword);
+      loadAdmin();
+    }, 'userMsg');
+  };
+  // ---- カテゴリ＝部署（2026-12-08）：部署の管理者・主任 ----
+  (function () {
+    var msg = $('catMsg');
+    var box = document.createElement('div');
+    box.id = 'cOrgBox';
+    box.innerHTML = '<label>この部署の管理者（主任がいないときに承認する人。決めるのは理事だけ）</label><div class="checks" id="cMgrs" style="max-height:160px;overflow:auto"></div>' +
+      '<label>この部署の主任（いれば主任が承認し、管理者はお知らせだけ受け取る）</label><div class="checks" id="cChiefs" style="max-height:160px;overflow:auto"></div>' +
+      '<p class="hint">申請の「所属の管理者」の段は、申請した人のカテゴリ（部署）で決まります。管理者も主任も決めていない部署は、役割が「管理者」で同じカテゴリの人が承認します。</p>';
+    msg.parentNode.insertBefore(box, msg);
+    var pane = $('pane-cats') && $('pane-cats').querySelector('.hint');
+    if (pane) pane.textContent = 'カテゴリは部署として使います（申請の承認・タスクを見せる範囲）。名前はいつでも変えられます。削除すると、全ユーザーからそのカテゴリが外れます。';
+  })();
+  function nameOf(id) { var u = state.users.filter(function (x) { return x.id === id; })[0]; return u ? u.name : id; }
+  function peopleChecks(boxId, chosen) {
+    var riji = state.me.role === '理事';
+    var list = state.users.filter(function (u) { return u.status === '有効' || chosen.indexOf(u.id) >= 0; });
+    $(boxId).innerHTML = list.map(function (u) {
+      return '<label><input type="checkbox" value="' + esc(u.id) + '"' + (chosen.indexOf(u.id) >= 0 ? ' checked' : '') + (riji ? '' : ' disabled') + '> ' + esc(u.name) + '</label>';
+    }).join('') || '<span class="hint">ユーザーがいません</span>';
+  }
+  var prevOpenCat = window.openCatDialog;
+  window.openCatDialog = function (c) {
+    prevOpenCat(c);
+    peopleChecks('cMgrs', (c && c.managers) || []);
+    peopleChecks('cChiefs', (c && c.chiefs) || []);
+  };
+  window.saveCat = function () {
+    var c = state.editingCat;
+    var data = { id: c ? c.id : '', name: $('cName').value.trim(), desc: $('cDesc').value.trim(), folder: $('cFolder') ? $('cFolder').value.trim() : '' };
+    if (state.me.role === '理事') {
+      data.managers = Array.prototype.map.call(document.querySelectorAll('#cMgrs input:checked'), function (x) { return x.value; });
+      data.chiefs = Array.prototype.map.call(document.querySelectorAll('#cChiefs input:checked'), function (x) { return x.value; });
+    }
+    call('apiSaveCategory', [state.token, data, !c], function () {
+      closeDialog('catDialog');
+      loadAdmin(function () { call('apiMe', [state.token], function (res) { setMe(res.me); }); });
+    }, 'catMsg');
+  };
+  var prevCats = window.renderCats;
+  window.renderCats = function () {
+    prevCats();
+    var rows = document.querySelectorAll('#catRows tr');
+    state.cats.forEach(function (c, i) {
+      if (!rows[i] || !rows[i].children[1]) return;
+      var m = (c.managers || []).map(nameOf).join('・'), h = (c.chiefs || []).map(nameOf).join('・');
+      if (m || h) rows[i].children[1].insertAdjacentHTML('beforeend', '<div class="hint" style="white-space:normal">' +
+        (m ? '管理者：' + esc(m) : '') + (m && h ? '　' : '') + (h ? '主任：' + esc(h) : '') + '</div>');
+    });
+  };
+
+  // ユーザー一覧：役割の色分けと役職
+  var prevRender = window.renderUsers;
+  window.renderUsers = function () {
+    prevRender();
+    var q = $('userFilter').value.trim().toLowerCase();
+    var list = state.users.filter(function (u) { return !q || u.id.toLowerCase().indexOf(q) >= 0 || u.name.toLowerCase().indexOf(q) >= 0; });
+    var rows = document.querySelectorAll('#userRows tr');
+    list.forEach(function (u, i) {
+      if (!rows[i] || !rows[i].children[2]) return;
+      rows[i].children[2].innerHTML = ROLE_TAG[u.role] ? '<span class="tag ' + ROLE_TAG[u.role] + '">' + esc(u.role) + '</span>' : esc(u.role);
+      (u.posts || []).forEach(function (p) { rows[i].children[2].insertAdjacentHTML('beforeend', ' <span class="tag post">' + esc(p) + '</span>'); });
+    });
+  };
+})();
+</script>
+
+<!-- 業務遂行チェックの画面（Supabase版ポータル）。2026-12-08。スマホで使うことを先に考えた作り -->
+<style>
+  #view-gcheck { max-width: 960px; margin: 0 auto; padding: 0 12px 48px; }
+  #view-gcheck h2 { margin: 0; }
+  #view-gcheck h3 { font-size: 16px; margin: 18px 0 8px; }
+  .gc-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
+  .gc-tabs { display: flex; gap: 6px; flex-wrap: wrap; margin: 4px 0 14px; }
+  .gc-tabs button { flex: 1 1 auto; min-height: 44px; border: 1px solid var(--line); background: var(--card); color: var(--text); border-radius: 8px; font: inherit; font-weight: bold; cursor: pointer; }
+  .gc-tabs button.on { background: var(--primary); border-color: var(--primary); color: var(--primary-text, #fff); }
+  .gc-tabs .gc-n { display: inline-block; min-width: 18px; padding: 0 6px; margin-left: 4px; border-radius: 9px; background: #b42318; color: #fff; font-size: 11px; line-height: 18px; }
+  .gc-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(7.5em, 1fr)); gap: 8px; margin-bottom: 8px; }
+  .gc-stat { text-align: left; border: 2px solid transparent; border-radius: 10px; padding: 10px 12px; background: var(--primary-light, #e6f0ec); color: var(--text); font: inherit; cursor: pointer; }
+  .gc-stat b { display: block; font-size: 26px; line-height: 1.1; }
+  .gc-stat span { font-size: 12px; color: var(--muted); }
+  .gc-stat.warn { background: #fff4d6; } .gc-stat.warn b { color: #8a5a00; }
+  .gc-stat.bad { background: #fdecea; } .gc-stat.bad b { color: #b42318; }
+  .gc-stat.on { border-color: var(--text); }
+  .gc-card { border: 1px solid var(--line); border-radius: 10px; padding: 12px; margin-bottom: 10px; background: var(--card); }
+  .gc-card.tint { background: var(--primary-light, #e6f0ec); border-color: transparent; }
+  .gc-card.pink { background: #fdecea; border-color: transparent; }
+  .gc-open { display: block; width: 100%; text-align: left; border: 0; background: none; padding: 0; font: inherit; color: inherit; cursor: pointer; }
+  .gc-row { display: flex; gap: 6px 10px; align-items: center; flex-wrap: wrap; }
+  .gc-sp { flex: 1; }
+  .gc-big { font-size: 17px; font-weight: bold; }
+  .gc-sub { font-size: 13px; color: var(--muted); }
+  .gc-chip { display: inline-block; padding: 1px 9px; border-radius: 10px; font-size: 12px; font-weight: bold; white-space: nowrap; background: #eef2f7; color: var(--text); }
+  .gc-chip.ok { background: var(--primary-light, #e6f0ec); color: var(--primary); }
+  .gc-chip.wait { background: #fff4d6; color: #8a5a00; }
+  .gc-chip.bad { background: #fdecea; color: #b42318; }
+  .gc-chip.freq { background: #fff4d6; color: #8a5a00; }
+  .gc-items { margin: 6px 0 0; padding-left: 1.2em; font-size: 14px; }
+  .gc-det { margin-top: 10px; padding-top: 8px; border-top: 1px dashed var(--line); }
+  .gc-it { padding: 8px 0; border-bottom: 1px solid var(--line); }
+  .gc-it:last-child { border-bottom: 0; }
+  .gc-rule { font-size: 13px; color: var(--muted); margin-top: 2px; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .gc-empty { color: var(--muted); text-align: center; padding: 18px 8px; }
+  .gc-btn { min-height: 48px; padding: 8px 18px; border-radius: 8px; font: inherit; font-weight: bold; cursor: pointer; border: 2px solid var(--primary); background: var(--primary); color: var(--primary-text, #fff); }
+  .gc-btn.sub { background: var(--card); color: var(--primary); }
+  .gc-btn.wide { width: 100%; }
+  .gc-btn.small { min-height: 36px; padding: 4px 12px; font-size: 13px; }
+  #view-gcheck input[type=text], #view-gcheck input[type=date], #view-gcheck input[type=number], #view-gcheck select, #view-gcheck textarea {
+    width: 100%; padding: 10px; border: 1px solid var(--line); border-radius: 8px; font: inherit; font-size: 16px; background: var(--card); color: var(--text); }
+  #view-gcheck textarea { min-height: 80px; resize: vertical; }
+  #view-gcheck label.gc-l { display: block; font-weight: bold; margin: 12px 0 4px; font-size: 14px; }
+  .gc-err { color: #b42318; font-size: 14px; margin: 8px 0 0; }
+  /* 聞き取り（1項目ずつ） */
+  .gc-step { border: 2px solid var(--primary); border-radius: 12px; padding: 14px; background: var(--card); }
+  .gc-prog { display: flex; gap: 4px; margin-bottom: 10px; }
+  .gc-prog i { flex: 1; height: 6px; border-radius: 3px; background: var(--line); }
+  .gc-prog i.on { background: var(--primary); }
+  .gc-q { font-size: 14px; font-weight: bold; margin: 14px 0 6px; }
+  .gc-choices { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .gc-choices button { min-height: 52px; border: 2px solid var(--line); border-radius: 10px; background: var(--card); color: var(--text); font: inherit; font-size: 15px; cursor: pointer; padding: 6px; }
+  .gc-choices button.on { border-color: var(--primary); background: var(--primary); color: var(--primary-text, #fff); font-weight: bold; }
+  .gc-choices button.on.badc { border-color: #b42318; background: #b42318; }
+  .gc-nav { display: flex; gap: 8px; margin-top: 16px; }
+  .gc-nav .gc-btn { flex: 1; }
+  .gc-chips { display: flex; gap: 6px; flex-wrap: wrap; margin: 6px 0; }
+  .gc-chips button { min-height: 36px; border: 1px solid var(--line); border-radius: 18px; background: var(--card); color: var(--muted); font: inherit; font-size: 14px; padding: 2px 12px; cursor: pointer; }
+  .gc-chips button.on { background: var(--primary); border-color: var(--primary); color: var(--primary-text, #fff); font-weight: bold; }
+  @media (max-width: 600px) { #view-gcheck { padding: 0 2px 40px; } #view-gcheck > .card { padding: 14px 12px; } }
+  .gc-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: 10px; }
+</style>
+
+<section id="view-gcheck" class="hidden">
+  <div class="card">
+    <div class="gc-head">
+      <h2>業務遂行チェック</h2>
+      <span class="spacer gc-sp"></span>
+      <button class="small" id="gcReload">最新にする</button>
+    </div>
+    <div class="gc-tabs" id="gcTabs"></div>
+    <div id="gcBody"></div>
+  </div>
+</section>
+
+<script>
+(function () {
+  var ANS = ['決まり通り', '決まりと違う', 'やっていない', 'わからない'];
+  var FQA = ['頻度どおり', 'ときどき抜ける', '止まっている', 'わからない'];
+  var HOW = ['見た', '記録を見た', '説明してもらった', '聞いただけ'];
+  var FREQS = ['毎日', '毎週', '毎月', 'その都度'];
+  var RANGE = { '毎日': '最近の数日分の記録と、今日の様子', '毎週': '先週・先々週の分', '毎月': '先月の分の記録', 'その都度': '最近あった1件' };
+  var G = null;
+  function fresh() { return { loaded: false, d: null, tab: 'list', filter: '', open: null, run: null, set: null, err: '' }; }
+  G = fresh();
+
+  // ---- 画面切替 ----
+  var prevShow = window.showView;
+  window.showView = function (name) {
+    var sec = $('view-gcheck');
+    if (name === 'gcheck' && state.me && !state.me.mustChange) { prevShow('gcheck'); sec.classList.remove('hidden'); load(); return; }
+    sec.classList.add('hidden');
+    prevShow(name);
+  };
+  var prevReset = window.resetToLogin;
+  window.resetToLogin = function (message) { G = fresh(); $('gcBody').innerHTML = ''; $('gcTabs').innerHTML = ''; prevReset(message); };
+
+  function load(cb) {
+    call('apiGcLoad', [state.token], function (res) {
+      G.d = res; G.loaded = true;
+      if (G.set && !G.set.dirty) G.set = null;
+      render(); if (cb) cb();
+    });
+  }
+  $('gcReload').addEventListener('click', function () { G.run = null; load(); });
+
+  // ---- 部品 ----
+  function catName(id) { var c = (G.d.cats || []).filter(function (x) { return x.id === id; })[0]; return c ? c.name : id; }
+  function fmtD(v) { var m = /^(\d{4})-(\d{2})-(\d{2})/.exec(v || ''); if (!m) return ''; var d = new Date(+m[1], m[2] - 1, +m[3]); return (+m[2]) + '/' + (+m[3]) + '（' + '日月火水木金土'.charAt(d.getDay()) + '）'; }
+  function status(c) {
+    var t = G.d.today;
+    if (!c.done) return c.due < t ? ['期限切れ', 'bad'] : ['未実施', ''];
+    if (!c.openFix) return ['完了', 'ok'];
+    return c.fixDue < t ? ['対応期限切れ', 'bad'] : ['対応待ち', 'wait'];
+  }
+  function needFix(x) { return x && (x.ans === 1 || x.ans === 2 || x.fq === 1 || x.fq === 2); }
+  function itemHTML(it) {
+    return '<b>' + esc(it.title) + '</b> <span class="gc-chip freq">' + esc(it.freq) + '</span>' +
+      (it.howto ? '<div class="gc-rule">正しいやり方：' + esc(it.howto) + '</div>' : '') +
+      (RANGE[it.freq] ? '<div class="gc-rule">確かめる範囲：' + RANGE[it.freq] + '</div>' : '');
+  }
+  function itemsOf(c) { return c.items && c.items.length ? c.items : (G.d.items || []).filter(function (i) { return i.cat === c.toCat; }); }
+  function me() { return G.d.me; }
+  function isChief() { return (me().chiefCats || []).length > 0; }
+  function canGen() { return me().canSet || (me().mgrGroups || []).length > 0; }
+  function todo() { return G.d.checks.filter(function (c) { return c.full && !c.done && me().chiefCats.indexOf(c.fromCat) >= 0; }); }
+  function fixes() {
+    var out = [];
+    G.d.checks.forEach(function (c) {
+      if (!c.full || !c.done || me().chiefCats.indexOf(c.toCat) < 0) return;
+      c.answers.forEach(function (x, i) { if (needFix(x)) out.push({ c: c, i: i, x: x }); });
+    });
+    return out;
+  }
+
+  // ---- 描画 ----
+  function render() {
+    if (!G.loaded) return;
+    var tabs = [['list', '一覧']];
+    if (isChief()) {
+      var n = todo().length + fixes().filter(function (f) { return !f.x.fix; }).length;
+      tabs.push(['chief', '聞き取り・対応' + (n ? '<span class="gc-n">' + n + '</span>' : '')]);
+      tabs.push(['items', '項目']);
+    } else if (me().canSet) tabs.push(['items', '項目']);
+    if (canGen()) tabs.push(['set', me().canSet ? '設定' : '組み合わせ']);
+    if (!tabs.some(function (t) { return t[0] === G.tab; })) G.tab = 'list';
+    $('gcTabs').style.display = G.run ? 'none' : '';   // 聞き取り中はタブを隠して、目の前の項目だけにする
+    $('gcTabs').innerHTML = tabs.map(function (t) { return '<button data-tab="' + t[0] + '" class="' + (t[0] === G.tab ? 'on' : '') + '">' + t[1] + '</button>'; }).join('');
+    var b = $('gcBody');
+    if (G.run) b.innerHTML = runHTML();
+    else if (G.tab === 'chief') b.innerHTML = chiefHTML();
+    else if (G.tab === 'items') b.innerHTML = itemsHTML();
+    else if (G.tab === 'set') b.innerHTML = setHTML();
+    else b.innerHTML = listHTML();
+  }
+
+  // 一覧
+  function listHTML() {
+    var cs = G.d.checks, full = cs.filter(function (c) { return c.full; });
+    var cnt = function (k) { return cs.filter(function (c) { var s = status(c)[0]; return k === '期限切れ' ? /期限切れ/.test(s) : s === k; }).length; };
+    var h = '<div class="gc-stats">' + [['完了', ''], ['未実施', ''], ['対応待ち', 'warn'], ['期限切れ', 'bad']].map(function (s) {
+      return '<button class="gc-stat ' + s[1] + (G.filter === s[0] ? ' on' : '') + '" data-f="' + s[0] + '"><b>' + cnt(s[0]) + '</b><span>' + (s[0] === '未実施' ? '未実施（期限内）' : s[0]) + '</span></button>';
+    }).join('') + '</div>';
+    h += '<p class="gc-sub">' + (G.filter ? '「' + G.filter + '」だけを表示しています。もう一度押すと全部に戻ります。' : '数字を押すと、その状態のものだけを表示します。カードを押すと中身が見られます。') + '</p>';
+    if (!cs.length) return h + '<div class="gc-empty">まだ聞き取りがありません。' + (canGen() ? '「' + (me().canSet ? '設定' : '組み合わせ') + '」から組み合わせを作ります。' : '') + '</div>';
+    var list = full.filter(function (c) { if (!G.filter) return true; var s = status(c)[0]; return G.filter === '期限切れ' ? /期限切れ/.test(s) : s === G.filter; });
+    if (full.length) {
+      h += list.length ? list.map(cardHTML).join('') : '<div class="gc-empty">当てはまるものはありません。</div>';
+    } else {
+      h += '<p class="gc-sub">だれがだれに聞いたかは、主任と管理者だけが見られます。</p>';
+    }
+    var goods = cs.filter(function (c) { return c.good; });
+    h += '<h3>良かった点（持ち帰りたいこと）</h3>' + (goods.length ? goods.map(function (c) {
+      return '<div class="gc-card tint"><div class="gc-sub">' + esc(catName(c.fromCat)) + ' → ' + esc(catName(c.toCat)) + '</div>' + esc(c.good) + '</div>';
+    }).join('') : '<div class="gc-empty">まだありません。</div>');
+    return h;
+  }
+  function cardHTML(c) {
+    var st = status(c), op = G.open === c.id, its = itemsOf(c);
+    var h = '<div class="gc-card"><button class="gc-open" data-open="' + c.id + '">' +
+      '<div class="gc-row"><span class="gc-sub">' + esc(c.groupName) + '・' + c.round + '回目</span><span class="gc-sp"></span><span class="gc-chip ' + st[1] + '">' + st[0] + '</span></div>' +
+      '<div class="gc-big">' + esc(catName(c.fromCat)) + ' → ' + esc(catName(c.toCat)) + '</div>' +
+      '<div class="gc-sub">聞き取る主任：' + esc((c.fromChiefs || []).join('・') || '未設定') + '／聞く職員：' + esc(c.staffName || '（いません）') + '／期限 ' + fmtD(c.due) + '</div>' +
+      (its.length ? '<ul class="gc-items">' + its.map(function (i) { return '<li>' + esc(i.title) + '（' + esc(i.freq) + '）</li>'; }).join('') + '</ul>' : '<div class="gc-sub">項目：未登録</div>') +
+      '<div class="gc-sub" style="margin-top:4px">' + (op ? '▾ 閉じる' : '▸ 中身を見る') + '</div></button>';
+    if (op) h += '<div class="gc-det">' + detailHTML(c) + '</div>';
+    return h + '</div>';
+  }
+  function detailHTML(c) {
+    var its = itemsOf(c);
+    if (!c.done) return '<p class="gc-sub">まだ聞き取りをしていません。聞く項目：</p>' + (its.map(function (i) { return '<div class="gc-it">' + itemHTML(i) + '</div>'; }).join('') || '<div class="gc-empty">未登録</div>');
+    return c.items.map(function (it, i) {
+      var x = c.answers[i] || {}, need = needFix(x);
+      return '<div class="gc-it"><span class="gc-chip ' + (need ? 'bad' : x.ans === 3 || x.fq === 3 ? '' : 'ok') + '">' + ANS[x.ans] + '／' + FQA[x.fq] + '</span> ' + itemHTML(it) +
+        '<div class="gc-rule">確かめ方：' + HOW[x.how] + (x.why ? '／' + esc(x.why) : '') + '</div>' +
+        (need ? '<div class="gc-rule">対応：' + (x.fix ? esc(x.fix) + '（' + esc(x.fixName || '') + '・' + esc(x.fixAt || '') + '）' : 'まだ（期限 ' + fmtD(c.fixDue) + '）') + '</div>' : '') + '</div>';
+    }).join('') + '<div class="gc-it"><b>良かった点</b><div class="gc-rule" style="color:var(--text)">' + esc(c.good) + '</div><div class="gc-rule">記録：' + esc(c.doneBy) + '・' + esc(c.doneAt) + '</div></div>';
+  }
+
+  // 主任：聞き取り・対応
+  function chiefHTML() {
+    var t = todo(), f = fixes();
+    var h = '<h3 style="margin-top:0">聞き取りに行く</h3>';
+    h += t.length ? t.map(function (c) {
+      var st = status(c), its = itemsOf(c);
+      return '<div class="gc-card"><div class="gc-row"><span class="gc-big">' + esc(catName(c.toCat)) + 'の ' + esc(c.staffName || '（職員がいません）') + 'さん</span><span class="gc-sp"></span><span class="gc-chip ' + st[1] + '">' + st[0] + '</span></div>' +
+        '<div class="gc-sub">期限 ' + fmtD(c.due) + '／項目 ' + its.length + '個</div>' +
+        '<button class="gc-btn wide" style="margin-top:10px" data-start="' + c.id + '"' + (its.length ? '' : ' disabled') + '>聞き取りを始める</button>' +
+        (its.length ? '' : '<p class="gc-err">相手の部署に、まだ項目が登録されていません。</p>') + '</div>';
+    }).join('') : '<div class="gc-empty">今は聞き取りの予定はありません。</div>';
+    h += '<h3>言われたことに対応する</h3>';
+    var open = f.filter(function (x) { return !x.x.fix; }), done = f.filter(function (x) { return x.x.fix; });
+    h += open.length ? open.map(function (o) {
+      var it = o.c.items[o.i], key = o.c.id + '_' + o.i;
+      return '<div class="gc-card pink"><span class="gc-chip bad">' + ANS[o.x.ans] + '／' + FQA[o.x.fq] + '</span> ' + itemHTML(it) +
+        '<div class="gc-rule">' + esc(catName(o.c.fromCat)) + 'の主任が聞き取り／対応期限 ' + fmtD(o.c.fixDue) + (o.x.why ? '／違い：' + esc(o.x.why) : '') + '</div>' +
+        '<textarea id="gcFix' + key + '" placeholder="どう対応したか（例：朝礼で手順を確認し、チェック表を貼り直した）" style="margin-top:8px"></textarea>' +
+        '<button class="gc-btn wide" style="margin-top:8px" data-fix="' + key + '">対応を記録</button></div>';
+    }).join('') : '<div class="gc-empty">対応が必要なものはありません。</div>';
+    if (done.length) h += '<p class="gc-sub">対応済み：' + done.length + '件（一覧の各カードで見られます）</p>';
+    return h;
+  }
+
+  // 聞き取り（1項目ずつ。スマホ向け）
+  function startRun(id) {
+    var c = G.d.checks.filter(function (x) { return String(x.id) === String(id); })[0];
+    if (!c) return;
+    var its = itemsOf(c);
+    G.run = { c: c, items: its, i: 0, a: its.map(function () { return { ans: null, fq: null, how: null, why: '' }; }), good: '', err: '' };
+    render(); window.scrollTo(0, 0);
+  }
+  function runHTML() {
+    var r = G.run, n = r.items.length, last = r.i >= n;
+    var h = '<div class="gc-row" style="margin-bottom:8px"><span class="gc-sub">' + esc(catName(r.c.toCat)) + 'の ' + esc(r.c.staffName) + 'さんに聞き取り中</span><span class="gc-sp"></span><button class="gc-btn sub small" data-quit="1">やめる</button></div>';
+    h += '<div class="gc-step"><div class="gc-prog">' + r.items.map(function (_, i) { return '<i class="' + (i <= r.i ? 'on' : '') + '"></i>'; }).join('') + '<i class="' + (last ? 'on' : '') + '"></i></div>';
+    if (!last) {
+      var it = r.items[r.i], a = r.a[r.i];
+      h += '<div class="gc-sub">' + (r.i + 1) + ' / ' + n + '</div>' + itemHTML(it);
+      h += choice('やり方は？', 'ans', ANS, a.ans, [1, 2]) + choice('頻度どおり？', 'fq', FQA, a.fq, [1, 2]) + choice('何で確かめた？', 'how', HOW, a.how, []);
+      h += '<label class="gc-l" for="gcWhy">' + (a.ans === 1 ? 'どこが違うか（必須）' : 'ひとこと（あれば）') + '</label><input type="text" id="gcWhy" value="' + esc(a.why) + '" placeholder="例：物品表に名前を書いていない">';
+    } else {
+      h += '<div class="gc-big">最後に、良かった点</div><p class="gc-sub">相手の部署で良いと思ったこと、自分の部署に持ち帰りたいことを一つ。</p>' +
+        '<textarea id="gcGood" placeholder="例：準備物品の表が見やすく、うちでも使えそう">' + esc(r.good) + '</textarea>' +
+        '<div class="gc-sub" style="margin-top:8px">' + r.items.map(function (it, i) { var x = r.a[i]; return esc(it.title) + '：' + ANS[x.ans] + '／' + FQA[x.fq]; }).join('<br>') + '</div>';
+    }
+    if (r.err) h += '<p class="gc-err">' + esc(r.err) + '</p>';
+    h += '<div class="gc-nav">' + (r.i > 0 ? '<button class="gc-btn sub" data-nav="-1">← 前へ</button>' : '') +
+      (last ? '<button class="gc-btn" data-save="1">記録する</button>' : '<button class="gc-btn" data-nav="1">次へ →</button>') + '</div></div>';
+    return h;
+  }
+  function choice(q, key, opts, cur, bad) {
+    return '<div class="gc-q">' + q + '</div><div class="gc-choices">' + opts.map(function (o, j) {
+      return '<button data-ch="' + key + '" data-v="' + j + '" class="' + (cur === j ? 'on' + (bad.indexOf(j) >= 0 ? ' badc' : '') : '') + '">' + o + '</button>';
+    }).join('') + '</div>';
+  }
+  function keepWhy() { var w = $('gcWhy'); if (w && G.run && G.run.i < G.run.items.length) G.run.a[G.run.i].why = w.value; var g = $('gcGood'); if (g && G.run) G.run.good = g.value; }
+  function stepOk() {
+    var r = G.run, a = r.a[r.i];
+    if (a.ans == null || a.fq == null || a.how == null) return 'やり方・頻度・確かめ方を、それぞれ選んでください。';
+    if (a.ans === 1 && !String(a.why).trim()) return '「決まりと違う」のときは、どこが違うか一言書いてください。';
+    return '';
+  }
+
+  // 項目
+  function itemsHTML() {
+    var cats = me().canSet ? Array.from(new Set([].concat.apply([], G.d.groups.map(function (g) { return g.cats; })).concat(me().chiefCats))) : me().chiefCats;
+    if (!G.itemCat || cats.indexOf(G.itemCat) < 0) G.itemCat = me().chiefCats[0] || cats[0];
+    if (!cats.length) return '<div class="gc-empty">グループに部署が入ると、ここで項目を登録できます。</div>';
+    var h = '<p class="gc-sub">この期間に決めたこと・やり直すことを、1部署3〜5個。他の部署の主任が見て判断できるように、正しいやり方と頻度も書きます。</p>';
+    if (cats.length > 1) h += '<label class="gc-l" for="gcItemCat">部署</label><select id="gcItemCat">' + cats.map(function (c) { return '<option value="' + esc(c) + '"' + (c === G.itemCat ? ' selected' : '') + '>' + esc(catName(c)) + '</option>'; }).join('') + '</select>';
+    var list = G.d.items.filter(function (i) { return i.cat === G.itemCat; });
+    h += '<h3>' + esc(catName(G.itemCat)) + 'の項目（' + list.length + ' / 5）</h3>';
+    h += list.length ? list.map(function (i) {
+      return '<div class="gc-card">' + itemHTML(i) + '<div class="gc-row" style="margin-top:8px"><button class="gc-btn sub small" data-iedit="' + i.id + '">直す</button><button class="gc-btn sub small" data-idel="' + i.id + '">消す</button></div></div>';
+    }).join('') : '<div class="gc-empty">まだありません。</div>';
+    var e = G.itemEdit || {};
+    if (list.length < 5 || e.id) {
+      h += '<div class="gc-card tint"><b>' + (e.id ? '項目を直す' : '項目を追加') + '</b>' +
+        '<label class="gc-l" for="gcITitle">項目</label><input type="text" id="gcITitle" maxlength="60" value="' + esc(e.title || '') + '" placeholder="例：検査前の準備物品を前日に揃える">' +
+        '<label class="gc-l">頻度</label><div class="gc-chips" id="gcIFreq">' + FREQS.map(function (f) { return '<button data-freq="' + f + '" class="' + ((e.freq || '毎日') === f ? 'on' : '') + '">' + f + '</button>'; }).join('') + '</div>' +
+        '<label class="gc-l" for="gcIHow">正しいやり方</label><textarea id="gcIHow" maxlength="300" placeholder="例：前日17時までに、翌日の検査ごとに物品表を見てトレーに揃え、揃えた人の名前を物品表に書く">' + esc(e.howto || '') + '</textarea>' +
+        (G.err ? '<p class="gc-err">' + esc(G.err) + '</p>' : '') +
+        '<div class="gc-row" style="margin-top:10px"><button class="gc-btn" data-isave="1">' + (e.id ? '直す' : '追加') + '</button>' + (e.id ? '<button class="gc-btn sub" data-icancel="1">やめる</button>' : '') + '</div></div>';
+    }
+    return h;
+  }
+
+  // 設定・組み合わせ
+  function setHTML() {
+    var h = '';
+    var gens = G.d.groups.filter(function (g) { return me().canSet || me().mgrGroups.indexOf(g.id) >= 0; });
+    var d14 = new Date(G.d.today + 'T00:00:00'); d14.setDate(d14.getDate() + 14);
+    var def = d14.getFullYear() + '-' + ('0' + (d14.getMonth() + 1)).slice(-2) + '-' + ('0' + d14.getDate()).slice(-2);
+    h += '<h3 style="margin-top:0">次の組み合わせを作る</h3><p class="gc-sub">同じグループの中で、前の回と同じ相手を避けて組みます。聞く職員はランダムに選びます。期限は細かく区切ってください（例：12月第3週の金曜）。</p>';
+    h += gens.length ? gens.map(function (g) {
+      var ok = g.managers.length && g.cats.length >= 2;
+      return '<div class="gc-card"><div class="gc-big">' + esc(g.name) + '</div><div class="gc-sub">' + g.cats.map(catName).map(esc).join('・') + '／管理者：' + (g.managers.map(function (m) { return esc(m.name); }).join('・') || '未設定') + '／' + g.cycle + 'か月に1回</div>' +
+        (ok ? '<div class="gc-row" style="margin-top:8px"><input type="date" id="gcDue_' + esc(g.id) + '" value="' + def + '" style="flex:1 1 160px"><button class="gc-btn" data-gen="' + esc(g.id) + '">作る</button></div>'
+          : '<p class="gc-err">' + (g.managers.length ? '部署を2つ以上入れてください。' : '管理者が決まっていないため、始められません。') + '</p>') + '</div>';
+    }).join('') : '<div class="gc-empty">グループがまだありません。</div>';
+    if (!me().canSet) return h;
+
+    if (!G.set) G.set = { dirty: false, respDays: G.d.respDays, groups: JSON.parse(JSON.stringify(G.d.groups)).map(function (g) { g.managers = g.managers.map(function (m) { return m.id; }); return g; }) };
+    var S = G.set, users = G.d.users || [];
+    var uname = function (id) { var u = users.filter(function (x) { return x.id.toLowerCase() === String(id).toLowerCase(); })[0]; return u ? u.name : id; };
+    h += '<h3>設定</h3>';
+    h += '<div class="gc-card tint"><label class="gc-l" for="gcResp" style="margin-top:0">対応記録の期限（日）</label><input type="number" id="gcResp" min="1" max="60" value="' + S.respDays + '" style="max-width:8em"><div class="gc-sub">「やっていない」などが出たあと、聞かれた部署の主任が対応を書くまでの日数（初期値 7日）</div></div>';
+    h += '<div class="gc-grid">' + S.groups.map(function (g, gi) {
+      return '<div class="gc-card"><label class="gc-l" style="margin-top:0" for="gcGN' + gi + '">グループの名前</label><input type="text" id="gcGN' + gi + '" data-gname="' + gi + '" value="' + esc(g.name) + '" maxlength="30">' +
+        '<label class="gc-l">部署（押して入れる／外す）</label><div class="gc-chips">' + G.d.cats.map(function (c) { return '<button data-gcat="' + gi + '" data-c="' + esc(c.id) + '" class="' + (g.cats.indexOf(c.id) >= 0 ? 'on' : '') + '">' + esc(c.name) + '</button>'; }).join('') + '</div>' +
+        '<label class="gc-l">管理者（グリップする人）</label><div class="gc-chips">' + g.managers.map(function (m) { return '<button class="on" data-gmdel="' + gi + '" data-u="' + esc(m) + '">' + esc(uname(m)) + ' ×</button>'; }).join('') + '</div>' +
+        '<select data-gmadd="' + gi + '"><option value="">＋ 管理者を足す</option>' + users.filter(function (u) { return g.managers.indexOf(u.id) < 0; }).map(function (u) { return '<option value="' + esc(u.id) + '">' + esc(u.name) + '</option>'; }).join('') + '</select>' +
+        (g.managers.length ? '' : '<p class="gc-err">管理者が未設定のため、このグループは始められません。</p>') +
+        '<label class="gc-l" for="gcGC' + gi + '">周期</label><select id="gcGC' + gi + '" data-gcycle="' + gi + '">' + [1, 2, 3, 4, 6].map(function (n) { return '<option value="' + n + '"' + (g.cycle === n ? ' selected' : '') + '>' + n + 'か月に1回</option>'; }).join('') + '</select>' +
+        '<div style="margin-top:10px"><button class="gc-btn sub small" data-gdel="' + gi + '">このグループを消す</button></div></div>';
+    }).join('') + '</div>';
+    h += '<button class="gc-btn sub" data-gadd="1">＋ グループを足す</button>';
+    var cats = Array.from(new Set([].concat.apply([], S.groups.map(function (g) { return g.cats; }))));
+    h += '<h3>部署の聞き取り担当</h3><p class="gc-sub">部署の主任が、相手の部署へ聞き取りに行き、自分の部署の項目を登録し、言われたことに対応します。主任がいない部署は管理者が担当します。<b>主任・管理者は、ユーザー管理の「カテゴリ」で理事が決めます</b>（申請の承認と同じ組織台帳）。</p>';
+    h += cats.length ? '<div class="gc-grid">' + cats.map(function (c) {
+      var p = G.d.chiefs[c] || { kind: '', people: [] };
+      return '<div class="gc-card"><b>' + esc(catName(c)) + '</b><div class="gc-sub">' + (p.people.length ? esc(p.kind) + '：' + p.people.map(function (x) { return esc(x.name); }).join('・') : '<span class="gc-err" style="margin:0">主任も管理者も決まっていません</span>') + '</div></div>';
+    }).join('') + '</div>' : '<div class="gc-empty">グループに部署を入れると、ここに出ます。</div>';
+    if (G.err) h += '<p class="gc-err">' + esc(G.err) + '</p>';
+    h += '<div class="gc-row" style="margin-top:14px"><button class="gc-btn" data-ssave="1">設定を保存</button>' + (S.dirty ? '<span class="gc-sub">まだ保存していません</span>' : '') + '</div>';
+    return h;
+  }
+
+  // ---- 操作 ----
+  $('gcTabs').addEventListener('click', function (e) { var b = e.target.closest('[data-tab]'); if (!b) return; G.tab = b.getAttribute('data-tab'); G.run = null; G.err = ''; render(); });
+  var body = $('gcBody');
+  body.addEventListener('click', function (e) {
+    var t = e.target.closest('button'); if (!t) return;
+    var a = function (k) { return t.getAttribute(k); };
+    if (a('data-f') != null) { G.filter = G.filter === a('data-f') ? '' : a('data-f'); render(); return; }
+    if (a('data-open') != null) { var id = +a('data-open'); G.open = G.open === id ? null : id; render(); return; }
+    if (a('data-start') != null) { startRun(a('data-start')); return; }
+    if (a('data-quit')) { confirmBox('聞き取りをやめる', '入力した答えは消えます。やめますか？', function () { G.run = null; render(); }); return; }
+    if (a('data-ch') != null) { keepWhy(); G.run.a[G.run.i][a('data-ch')] = +a('data-v'); G.run.err = ''; render(); return; }
+    if (a('data-nav') != null) {
+      keepWhy();
+      if (+a('data-nav') > 0) { var m = stepOk(); if (m) { G.run.err = m; render(); return; } }
+      G.run.i += +a('data-nav'); G.run.err = ''; render(); window.scrollTo(0, 0); return;
+    }
+    if (a('data-save')) {
+      keepWhy();
+      if (!String(G.run.good).trim()) { G.run.err = '良かった点を一つ書いてください。'; render(); return; }
+      call('apiGcRecord', [state.token, G.run.c.id, G.run.a, G.run.good], function () { G.run = null; G.tab = 'chief'; load(function () { alertBox('記録しました。'); }); }, null);
+      return;
+    }
+    if (a('data-fix') != null) {
+      var p = a('data-fix').split('_'), tx = $('gcFix' + a('data-fix')).value.trim();
+      if (!tx) { alertBox('対応の内容を書いてください。'); return; }
+      call('apiGcFix', [state.token, p[0], +p[1], tx], function () { load(); });
+      return;
+    }
+    if (a('data-freq')) { G.itemEdit = Object.assign(readItem(), { freq: a('data-freq') }); render(); return; }
+    if (a('data-isave')) {
+      var it = readItem(); it.cat = G.itemCat;
+      call('apiGcItemSave', [state.token, it], function () { G.itemEdit = null; G.err = ''; load(); });
+      return;
+    }
+    if (a('data-iedit')) { G.itemEdit = JSON.parse(JSON.stringify(G.d.items.filter(function (i) { return String(i.id) === a('data-iedit'); })[0])); G.err = ''; render(); return; }
+    if (a('data-icancel')) { G.itemEdit = null; G.err = ''; render(); return; }
+    if (a('data-idel')) { var iid = a('data-idel'); confirmBox('項目を消す', 'この項目を消しますか？（これまでの聞き取りの記録は残ります）', function () { call('apiGcItemDel', [state.token, iid], function () { load(); }); }); return; }
+    if (a('data-gen')) {
+      var gid = a('data-gen'), due = $('gcDue_' + gid).value;
+      var go = function (re) {
+        google.script.run.withSuccessHandler(function (res) {
+          if (res && res.ok) { load(function () { alertBox(res.made + '組の聞き取りを作りました。主任の画面に出ます。'); }); return; }
+          if (res && res.pending) { confirmBox('作り直す', res.message, function () { go(true); }); return; }
+          if (res && res.relogin) { resetToLogin(res.message); return; }
+          alertBox((res && res.message) || 'エラーが発生しました');
+        }).apiGcGenerate(state.token, gid, due, !!re);
+      };
+      go(false); return;
+    }
+    var S = G.set;
+    if (!S) return;
+    if (a('data-gcat') != null) { var g = S.groups[+a('data-gcat')], c = a('data-c'); g.cats = g.cats.indexOf(c) >= 0 ? g.cats.filter(function (x) { return x !== c; }) : g.cats.concat([c]); S.dirty = true; render(); return; }
+    if (a('data-gmdel') != null) { var g2 = S.groups[+a('data-gmdel')]; g2.managers = g2.managers.filter(function (x) { return x !== a('data-u'); }); S.dirty = true; render(); return; }
+    if (a('data-gdel') != null) { var gi = +a('data-gdel'); confirmBox('グループを消す', '「' + S.groups[gi].name + '」を消しますか？（保存するまで確定しません）', function () { S.groups.splice(gi, 1); S.dirty = true; render(); }); return; }
+    if (a('data-gadd')) { S.groups.push({ id: '', name: '新しいグループ', cats: [], managers: [], cycle: 3 }); S.dirty = true; render(); return; }
+    if (a('data-ssave')) {
+      S.respDays = +($('gcResp').value || 0);
+      call('apiGcSettingsSave', [state.token, { groups: S.groups, respDays: S.respDays }], function () { G.set = null; G.err = ''; load(function () { alertBox('設定を保存しました。'); }); });
+    }
+  });
+  body.addEventListener('change', function (e) {
+    var t = e.target, a = function (k) { return t.getAttribute(k); };
+    if (t.id === 'gcItemCat') { G.itemCat = t.value; G.itemEdit = null; render(); return; }
+    var S = G.set; if (!S) return;
+    if (a('data-gname') != null) { S.groups[+a('data-gname')].name = t.value; S.dirty = true; return; }
+    if (a('data-gcycle') != null) { S.groups[+a('data-gcycle')].cycle = +t.value; S.dirty = true; return; }
+    if (t.id === 'gcResp') { S.respDays = +t.value; S.dirty = true; return; }
+    if (a('data-gmadd') != null && t.value) { S.groups[+a('data-gmadd')].managers.push(t.value); S.dirty = true; render(); return; }
+  });
+  function readItem() {
+    var e = G.itemEdit || {};
+    var f = document.querySelector('#gcIFreq button.on');
+    return { id: e.id || '', title: ($('gcITitle') || {}).value || '', howto: ($('gcIHow') || {}).value || '', freq: f ? f.getAttribute('data-freq') : (e.freq || '毎日') };
+  }
+})();
+</script>
+
+<!-- Supabase 版だけの調整：Googleドライブの資料表示は使わないので隠す。カテゴリは申請の振り分けに使う -->
+<style>
+  #view-home > .card:not(#shHomeCard):not(#tkHomeCard) { display: none; }
+  #catDialog label[for=cFolder], #cFolder, #catDialog .hint { display: none; }
+  #pane-cats th:nth-child(4), #pane-cats td:nth-child(4) { display: none; }
+  #logRows td:last-child { min-width: 14em; }
+</style>
+<script>
+  (function () {
+    var hint = document.querySelector('#pane-cats .hint');
+    if (hint) hint.textContent = 'カテゴリは、申請を出せる人の振り分けに使います（例：医師休暇申請は「医師」カテゴリの人だけ）。削除すると、全ユーザーからそのカテゴリが外れます。';
+    if (/xxxxxxxx|ここに/.test(SUPABASE_URL + SUPABASE_ANON_KEY)) {
+      setMsg('loginMsg', 'まだ Supabase につながっていません。index.html の最初にある SUPABASE_URL と SUPABASE_ANON_KEY を設定してください。');
+    }
+  })();
+</script>
+
+<!-- 申請だけ／タスクだけのシステムにする切り替え（build.py が gcheck と 【試し用】真成会 業務遂行チェック を入れる） -->
+<style>
+  #loginTitle .lt-org { display: block; font-size: 13px; font-weight: 700; color: var(--muted); letter-spacing: .2em; margin-bottom: 10px; }
+  #loginTitle .lt-app { display: block; font-size: 24px; font-weight: 800; letter-spacing: -.01em; }
+</style>
+<script>
+  (function () {
+    var APP = 'gcheck', TITLE = '【試し用】真成会 業務遂行チェック', NAME = '業務遂行チェック';
+    document.title = TITLE;
+    $('appTitle').textContent = TITLE;
+    // ログインの見出し：「真成会」を小さく上に、「〇〇ログイン」を大きく（2026-11-13 A案）
+    var lt = $('loginTitle');
+    lt.textContent = '';
+    var org = document.createElement('span'); org.className = 'lt-org'; org.textContent = '真成会';
+    var app = document.createElement('span'); app.className = 'lt-app'; app.textContent = NAME + 'ログイン';
+    lt.appendChild(org); lt.appendChild(app);
+    // 「ホーム」はこのシステムの画面そのものにする
+    var prev = window.showView;
+    window.showView = function (name) {
+      if (name === 'home' && state.me && !state.me.mustChange) name = APP;
+      prev(name);
+    };
+    var homeBtn = document.querySelector('#appHeader .row button');
+    if (homeBtn && homeBtn.textContent.trim() === 'ホーム') homeBtn.classList.add('hidden');
+  })();
+</script>
+
+<!-- 試し用の画面だけに入れる（build.py が dist-test/ にだけ入れる。本番の dist/ には入らない）2026-11-19
+     役割ボタンで、ID・パスワードを入れずにその人として入る。中身は test_seed.sql で作った試し用の人の ID とパスワードを入れて「ログイン」を押すだけ。
+     本番のデータベースにはこの人たちはいないので、このボタンが本番に紛れても入れない -->
+<style>
+  #testBanner { position: sticky; top: 0; z-index: 50; background: #b42318; color: #fff; text-align: center; font-weight: 700; font-size: 13px; padding: 6px 8px; letter-spacing: .05em; }
+  #testRoles { position: fixed; right: 12px; bottom: 12px; z-index: 60; background: #fff; border: 2px solid #b42318; border-radius: 12px; padding: 8px 10px; box-shadow: 0 4px 16px rgba(0,0,0,.15); max-width: calc(100vw - 24px); }
+  #testRoles .tr-head { font-size: 12px; font-weight: 700; color: #b42318; margin-bottom: 6px; display: flex; justify-content: space-between; gap: 8px; }
+  #testRoles .tr-head button { border: 0; background: none; color: #b42318; cursor: pointer; font-size: 12px; padding: 0; }
+  #testRoles .tr-btns { display: flex; flex-wrap: wrap; gap: 6px; }
+  #testRoles .tr-btns button { border: 1px solid #d0d5dd; background: #f9fafb; border-radius: 8px; padding: 6px 10px; font-size: 13px; cursor: pointer; }
+  #testRoles .tr-btns button.on { background: #b42318; border-color: #b42318; color: #fff; }
+  #testRoles.closed .tr-btns { display: none; }
+  #testRoles.atLogin { display: none; }
+  body.has-test-roles { padding-bottom: 90px; }
+  @media (max-width: 600px) {
+    #testRoles { left: 8px; right: 8px; bottom: 8px; padding: 6px 8px; }
+    #testRoles .tr-btns button { padding: 5px 8px; font-size: 12px; }
+  }
+  #testRoleLogin { margin-top: 16px; padding-top: 14px; border-top: 1px dashed #d0d5dd; }
+  #testRoleLogin p { margin: 0 0 8px; font-size: 13px; color: #b42318; font-weight: 700; }
+  #testRoleLogin .tr-btns { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  #testRoleLogin button { display: block; width: 100%; padding: 10px; border-radius: 8px; border: 1px solid #d0d5dd; background: #fff; cursor: pointer; font-size: 14px; text-align: left; }
+  #testRoleLogin button small { display: block; color: #667085; font-size: 11px; margin-top: 2px; }
+</style>
+<script>
+  // 置き場所の確認（2026-11-19：試し用の画面を本番の場所に上げてしまったことがあったため）
+  // GitHub Pages では /test/ の中にあるときだけ動く。手元の確認（localhost・ファイル）はそのまま動く
+  window.__placeOk = (function () {
+    var h = location.hostname, path = location.pathname;
+    if (location.protocol === 'file:' || h === 'localhost' || h === '127.0.0.1') return true;
+    return /\/test\//.test(path);
+  })();
+  if (!window.__placeOk) {
+    var stop = document.createElement('div');
+    stop.id = 'placeStop';
+    stop.setAttribute('style', 'position:fixed;inset:0;z-index:9999;background:#b42318;color:#fff;display:flex;align-items:center;justify-content:center;padding:24px;text-align:center;font-size:17px;line-height:1.8;font-weight:700');
+    stop.innerHTML = '<div>これは<u>試し用</u>の画面です。本番の場所に置かれているため、止めています。<br>' +
+      '<span style="font-size:14px;font-weight:400">GitHub のいちばん上（本番）には、ZIP の <b>supabase/dist/</b> の shinsei.html・tasks.html を上げてください。<br>' +
+      '試し用の画面（supabase/dist-test/）は <b>test/</b> フォルダに上げます。</span></div>';
+    document.body.appendChild(stop);
+    // 試し用のデータベースにつながらないよう、ログインもできなくする
+    document.querySelectorAll('#view-login input, #view-login button').forEach(function (el) { el.disabled = true; });
+  }
+  (function () {
+    if (!window.__placeOk) return;
+    var ROLES = [{"id": "jimucho", "label": "理事", "note": "理事・事務長（理事長ではない）・承認する"}, {"id": "system", "label": "システム", "note": "ユーザー管理・様式の設定だけ"}, {"id": "gc_ino", "label": "管理者", "note": "医療グループの管理者・組み合わせを作る"}, {"id": "gc_cc", "label": "CC 主任", "note": "聞き取り（CC → 医師）と対応"}, {"id": "gc_mp", "label": "MP 主任", "note": "聞き取りに行く（MP → CC）"}, {"id": "gc_cc1", "label": "一般", "note": "CCの職員：件数と良かった点だけ"}];
+    var PW = "test1234";
+    var current = '';
+
+    var banner = document.createElement('div');
+    banner.id = 'testBanner';
+    banner.textContent = '試し用の画面です（本番とは別のデータ。ここで何をしても本番には影響しません）';
+    document.body.insertBefore(banner, document.body.firstChild);
+
+    function enter(id) {
+      current = id;
+      mark();
+      if (state.token) logout();          // 入っていれば一度出てから
+      $('loginId').value = id;
+      $('loginPw').value = PW;
+      var form = document.querySelector('#view-login form');
+      if (form.requestSubmit) form.requestSubmit(); else login({ preventDefault: function () {} });
+    }
+    window.__testEnter = enter;   // ボタンのない試し用の人（理事長）で入るとき（確認用）
+    function mark() {
+      document.querySelectorAll('#testRoles .tr-btns button').forEach(function (b) { b.classList.toggle('on', b.dataset.id === current); });
+    }
+
+    // ログイン画面のボタン
+    var box = document.createElement('div');
+    box.id = 'testRoleLogin';
+    box.innerHTML = '<p>試し用：ボタンで、その役割として入れます</p><div class="tr-btns"></div>';
+    ROLES.forEach(function (r) {
+      var b = document.createElement('button');
+      b.type = 'button';
+      b.textContent = r.label;
+      var s = document.createElement('small'); s.textContent = r.note; b.appendChild(s);
+      b.onclick = function () { enter(r.id); };
+      box.querySelector('.tr-btns').appendChild(b);
+    });
+    $('view-login').appendChild(box);
+
+    // どの画面からでも切り替えられる小さな枠（右下）
+    var panel = document.createElement('div');
+    panel.id = 'testRoles';
+    panel.innerHTML = '<div class="tr-head"><span>試し用：役割を切り替える</span><button type="button">たたむ</button></div><div class="tr-btns"></div>';
+    ROLES.forEach(function (r) {
+      var b = document.createElement('button');
+      b.type = 'button'; b.dataset.id = r.id; b.textContent = r.label; b.title = r.note;
+      b.onclick = function () { enter(r.id); };
+      panel.querySelector('.tr-btns').appendChild(b);
+    });
+    var tog = panel.querySelector('.tr-head button');
+    tog.onclick = function () { panel.classList.toggle('closed'); tog.textContent = panel.classList.contains('closed') ? 'ひらく' : 'たたむ'; };
+    document.body.appendChild(panel);
+    document.body.classList.add('has-test-roles');
+    // ログイン画面ではボタンがあるので、右下の枠は出さない。スマホでは最初はたたんでおく
+    var loginView = $('view-login');
+    var sync = function () { panel.classList.toggle('atLogin', !loginView.classList.contains('hidden')); };
+    new MutationObserver(sync).observe(loginView, { attributes: true, attributeFilter: ['class'] });
+    sync();
+    if (window.innerWidth <= 600) { panel.classList.add('closed'); tog.textContent = 'ひらく'; }
+
+    // ID とパスワードで入ったときも、どの役割かを印で示す
+    var prevSetMe = window.setMe;
+    window.setMe = function (me) { prevSetMe(me); current = me.id; mark(); };
+  })();
+</script>
+
+</body>
+</html>
