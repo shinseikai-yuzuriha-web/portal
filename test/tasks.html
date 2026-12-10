@@ -5,8 +5,8 @@
 <title>真成会ポータル</title>
 <script>
   // ===== ここに Supabase の2つを貼る（Project Settings → API） ===================
-  var SUPABASE_URL = "https://wotcffijcrgkqpyagble.supabase.co";          // Project URL
-  var SUPABASE_ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6IndvdGNmZmlqY3Jna3FweWFnYmxlIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTUwNDY0NTUsImV4cCI6MjExMDYyMjQ1NX0.p02cIYTKHrlFcAuGLoqN9tlKGPFBd093X536s9pdOKE";      // anon public（または Publishable）キー
+  var SUPABASE_URL = "https://lzkeaetpykhdrwwwspjy.supabase.co";          // Project URL
+  var SUPABASE_ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Imx6a2VhZXRweWtoZHJ3d3dzcGp5Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTQyNDM3MTgsImV4cCI6MjEwOTgxOTcxOH0.w_iThhR7s9ZF2R_Co3OIedwdQcsFGSb7WqX4TTTE0uM";      // anon public（または Publishable）キー
   // ※ service_role（Secret）キーは絶対に貼らないこと
   // ============================================================================
 
@@ -1365,6 +1365,22 @@
   .tk-files li { display: flex; align-items: center; gap: 8px; background: var(--bg); border-radius: 8px; padding: 6px 10px; }
   .tk-files .tk-fopen { flex: 1; min-width: 0; text-align: left; background: none; border: 0; padding: 0; color: var(--primary, #2563eb); text-decoration: underline; cursor: pointer; overflow-wrap: anywhere; justify-content: flex-start; }
   .tk-files .tk-fmeta { font-size: 12px; color: var(--muted); white-space: nowrap; }
+  .tk-files li.tk-fgrp { flex-direction: column; align-items: stretch; gap: 4px; }
+  .tk-frow { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .tk-fbtns { display: flex; gap: 6px; flex-wrap: wrap; }
+  .tk-fver { font-size: 12px; background: #eef2ff; color: #3730a3; border-radius: 10px; padding: 1px 8px; white-space: nowrap; }
+  .tk-fold { list-style: none; margin: 4px 0 0 12px; padding: 0 0 0 10px; border-left: 2px solid var(--line); display: flex; flex-direction: column; gap: 4px; }
+  .tk-fold li { background: none !important; padding: 2px 0 !important; flex-wrap: wrap; }
+  #tkPrev { z-index: 14; }
+  .tk-prev { max-width: 1000px; width: calc(100vw - 24px); }
+  .tk-prev-head b { overflow-wrap: anywhere; }
+  .tk-prev-tabs { display: flex; gap: 6px; flex-wrap: wrap; margin: 8px 0 0; }
+  .tk-prev-tabs button.on { background: var(--primary, #4f46e5); color: #fff; }
+  .tk-prev-body { margin-top: 10px; min-height: 120px; }
+  .tk-prev-body img { max-width: 100%; height: auto; display: block; margin: 0 auto; }
+  .tk-prev-body canvas { width: 100%; height: auto; display: block; margin: 0 auto 10px; box-shadow: 0 1px 4px rgba(0,0,0,.15); }
+  .tk-prev-body iframe { width: 100%; height: 70vh; border: 1px solid var(--line); border-radius: 8px; background: #fff; }
+  .tk-prev-body pre { white-space: pre-wrap; overflow-wrap: anywhere; background: var(--bg); padding: 10px; border-radius: 8px; max-height: 70vh; overflow: auto; }
   .tk-fwarn { margin: 6px 0 0; padding: 8px 10px; border-radius: 8px; background: #fff7e6; color: #8a5a00; font-size: 13px; }
   .tk-fadd { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 8px; }
   .tk-fadd input[type=file] { flex: 1; min-width: 0; font-size: 13px; }
@@ -1437,6 +1453,17 @@
 <div class="overlay" id="tkDialog">
   <div class="dialog" id="tkDialogBody"></div>
 </div>
+
+<!-- ファイルのプレビュー（2026-12-10） -->
+<div class="overlay" id="tkPrev" role="dialog" aria-modal="true" aria-labelledby="tkPrevName">
+  <div class="dialog tk-prev">
+    <div class="row tk-prev-head"><b id="tkPrevName"></b><span class="spacer"></span>
+      <button class="small" id="tkPrevDl">ダウンロード</button><button class="small" id="tkPrevClose">閉じる</button></div>
+    <div id="tkPrevTabs" class="tk-prev-tabs"></div>
+    <div id="tkPrevBody" class="tk-prev-body"></div>
+  </div>
+</div>
+<input type="file" id="tkFileVer" class="hidden" accept="">
 
 <script>
 (function () {
@@ -1678,14 +1705,25 @@
         // 自動で消すお知らせ（2026-12-10）
         (T.fileExpire && T.files.length ? '<p class="tk-fwarn">⚠️ このタスクは完了したので、ファイルは <b>' + esc(fmtDue(T.fileExpire)) + '</b> に自動で消えます。大事なものはダウンロードしておいてください。</p>'
           : '<p class="hint" style="margin:4px 0 0">ファイルは、タスクが完了してから ' + T.fileKeep + '日で自動で消えます。大事なものはダウンロードしておいてください。</p>') +
-        (T.files.length ? '<ul class="tk-files">' + T.files.map(function (f) {
-          return '<li><button class="tk-fopen" data-file="' + f.id + '" title="押すとダウンロード">' + esc(f.name) + '</button>' +
-            '<span class="tk-fmeta">' + fmtSize(f.size) + '・' + esc(f.byName) + '・' + esc(f.at) + '</span>' +
-            (f.canDel ? '<button class="small" data-fdel="' + f.id + '" aria-label="' + esc(f.name) + ' を消す">消す</button>' : '') + '</li>'; }).join('') + '</ul>'
+        (T.files.length ? '<ul class="tk-files">' + fileGroups().map(function (g) {
+          var f = g[0], canAdd = t.canNote && t.status !== '完了';
+          return '<li class="tk-fgrp"><div class="tk-frow"><button class="tk-fopen" data-fview="' + f.id + '" title="押すとその場で見られます">' + esc(f.name) + '</button>' +
+            (f.ver > 1 ? '<span class="tk-fver">第' + f.ver + '版</span>' : '') +
+            '<span class="tk-fmeta">' + fmtSize(f.size) + '・' + esc(f.byName) + '・' + esc(f.at) + '</span></div>' +
+            '<div class="tk-fbtns"><button class="small" data-fview="' + f.id + '">見る</button><button class="small" data-file="' + f.id + '">ダウンロード</button>' +
+            (canAdd ? '<button class="small" data-fnew="' + f.id + '" title="直したファイルを、新しい版として上げます">新しい版を上げる</button>' : '') +
+            (g.length > 1 ? '<button class="small" data-fhist="' + f.root + '" aria-expanded="false">前の版（' + (g.length - 1) + '）</button>' : '') +
+            (f.canDel ? '<button class="small" data-fdel="' + f.id + '" aria-label="' + esc(f.name) + ' を消す">消す</button>' : '') + '</div>' +
+            (g.length > 1 ? '<ul class="tk-fold hidden" id="tkHist' + f.root + '">' + g.slice(1).map(function (o) {
+              return '<li><span class="tk-fver">第' + o.ver + '版</span> <button class="tk-fopen" data-fview="' + o.id + '">' + esc(o.name) + '</button>' +
+                '<span class="tk-fmeta">' + fmtSize(o.size) + '・' + esc(o.byName) + '・' + esc(o.at) + '</span>' +
+                '<button class="small" data-file="' + o.id + '">ダウンロード</button>' +
+                (o.canDel ? '<button class="small" data-fdel="' + o.id + '" aria-label="' + esc(o.name) + ' 第' + o.ver + '版を消す">消す</button>' : '') + '</li>'; }).join('') + '</ul>' : '') +
+            '</li>'; }).join('') + '</ul>'
           : '<p class="hint" style="margin:6px 0 0">まだファイルはありません。</p>') +
         (t.canNote && t.status !== '完了' ? '<div class="tk-fadd"><input type="file" id="tkFile" multiple accept="' + FILE_ACCEPT + '">' +
           '<button class="primary small" data-act="fadd">付ける</button></div>' +
-          '<p class="hint" style="margin:4px 0 0">PDF・エクセル・ワード・画像など。1つ 5MB まで、1つのタスクに 10件まで。相手に Mattermost でお知らせします。患者さん・利用者さんの名前が入ったファイルは付けないでください。</p>' : '') +
+          '<p class="hint" style="margin:4px 0 0">PDF・エクセル・ワード・画像など。1つ 5MB まで、1つのタスクに 10件まで。ファイル名を押すとその場で見られます。直したときは、ダウンロードして直してから「新しい版を上げる」（前の版も残ります）。相手に Mattermost でお知らせします。患者さん・利用者さんの名前が入ったファイルは付けないでください。</p>' : '') +
         '</div>';
     }
     var foot = t.canEdit ? '<div class="row tk-sec"><button class="small danger" data-act="del">削除</button><span class="spacer"></span><button data-act="edit">内容を直す</button></div>'
@@ -1781,10 +1819,20 @@
     }
     var fo = ev.target.closest('[data-file]');
     if (fo && T.open) { downloadFile(fo.getAttribute('data-file'), fo); return; }
+    var fv = ev.target.closest('[data-fview]');
+    if (fv && T.open) { previewFile(fv.getAttribute('data-fview')); return; }
+    var fn = ev.target.closest('[data-fnew]');
+    if (fn && T.open) { T.verOf = fn.getAttribute('data-fnew'); $('tkFileVer').setAttribute('accept', FILE_ACCEPT); $('tkFileVer').value = ''; $('tkFileVer').click(); return; }
+    var fh = ev.target.closest('[data-fhist]');
+    if (fh && T.open) {
+      var box = $('tkHist' + fh.getAttribute('data-fhist'));
+      if (box) { var open = box.classList.toggle('hidden') === false; fh.setAttribute('aria-expanded', open ? 'true' : 'false'); }
+      return;
+    }
     var fd = ev.target.closest('[data-fdel]');
     if (fd && T.open) {
-      var fid = fd.getAttribute('data-fdel'), fname = (T.files.filter(function (x) { return String(x.id) === fid; })[0] || {}).name || '';
-      confirmBox('ファイルを消す', '「' + fname + '」を消します。元に戻せません。', function () {
+      var fid = fd.getAttribute('data-fdel'), fo2 = T.files.filter(function (x) { return String(x.id) === fid; })[0] || {}, fname = (fo2.name || '') + (fo2.ver > 1 ? '（第' + fo2.ver + '版）' : '');
+      confirmBox('ファイルを消す', '「' + fname + '」を消します。元に戻せません。' + (fileGroups().some(function (g) { return g[0].id === fo2.id && g.length > 1; }) ? '前の版が今の版になります。' : ''), function () {
         call('apiTaskFileDel', [state.token, fid], function () { reopen(); }, 'tkMsg');
       });
       return;
@@ -1846,7 +1894,7 @@
     return '';
   }
   /** 1つずつ送る。done(err) の err は失敗したときの文 */
-  function uploadFiles(id, list, done) {
+  function uploadFiles(id, list, done, replaceOf) {
     var i = 0;
     (function next() {
       if (i >= list.length) { done(''); return; }
@@ -1856,7 +1904,7 @@
         google.script.run
           .withSuccessHandler(function (res) { if (res && res.ok) next(); else done(f.name + '：' + ((res && res.message) || '付けられませんでした')); })
           .withFailureHandler(function () { done(f.name + ' を送れませんでした（電波を確かめてください）'); })
-          .apiTaskFileAdd(state.token, id, f.name, f.type || '', b64);
+          .apiTaskFileAdd(state.token, id, f.name, f.type || '', b64, replaceOf || '');
       };
       rd.onerror = function () { done(f.name + ' を読み込めませんでした'); };
       rd.readAsDataURL(f);
@@ -1875,6 +1923,122 @@
       if (err) setTimeout(function () { setMsg('tkMsg', err); }, 600);
     });
   }
+  /** 同じファイルの版をまとめる（新しい版が先頭） */
+  function fileGroups() {
+    var map = {}, order = [];
+    T.files.forEach(function (f) { var k = String(f.root || f.id); if (!map[k]) { map[k] = []; order.push(k); } map[k].push(f); });
+    return order.map(function (k) { return map[k].sort(function (a, b) { return b.ver - a.ver; }); });
+  }
+  // 新しい版を上げる
+  $('tkFileVer').addEventListener('change', function () {
+    var f = this.files && this.files[0];
+    if (!f || !T.open || !T.verOf) return;
+    if (f.size > FILE_MAX) { setMsg('tkMsg', f.name + ' は 5MB をこえているので上げられません'); return; }
+    setMsg('tkMsg', '新しい版を送っています…', 'info');
+    uploadFiles(T.open.id, [f], function (err) { reopen(); if (err) setTimeout(function () { setMsg('tkMsg', err); }, 600); }, T.verOf);
+  });
+
+  // ---- プレビュー（2026-12-10）。表示用の部品は、見るときだけインターネットから読み込む ----
+  var LIB = {
+    pdf: ['https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.min.js', 'pdfjsLib'],
+    pdfWorker: 'https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.worker.min.js',
+    pdfBase: 'https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/',
+    xlsx: ['https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js', 'XLSX'],
+    docx: ['https://cdn.jsdelivr.net/npm/mammoth@1.8.0/mammoth.browser.min.js', 'mammoth']
+  };
+  var libLoading = {};
+  function loadLib(key) {
+    var url = LIB[key][0], name = LIB[key][1];
+    if (window[name]) return Promise.resolve(window[name]);
+    if (!libLoading[key]) libLoading[key] = new Promise(function (ok, ng) {
+      var sc = document.createElement('script'); sc.src = url; sc.async = true;
+      sc.onload = function () { window[name] ? ok(window[name]) : ng(new Error('load')); };
+      sc.onerror = function () { delete libLoading[key]; ng(new Error('load')); };
+      document.head.appendChild(sc);
+    });
+    return libLoading[key];
+  }
+  function decodeText(bytes) {
+    try { return new TextDecoder('utf-8', { fatal: true }).decode(bytes); }
+    catch (e) { try { return new TextDecoder('shift_jis').decode(bytes); } catch (e2) { return new TextDecoder('utf-8').decode(bytes); } }
+  }
+  var PV = { fid: null, name: '' };
+  function pvShow(name) { $('tkPrevName').textContent = name; $('tkPrevTabs').innerHTML = ''; $('tkPrevBody').innerHTML = '<p class="hint">読み込んでいます…</p>'; $('tkPrev').classList.add('show'); }
+  function pvMsg(t) { $('tkPrevBody').innerHTML = '<p class="hint">' + esc(t) + '</p>'; }
+  function pvClose() { $('tkPrev').classList.remove('show'); $('tkPrevBody').innerHTML = ''; PV.fid = null; }
+  $('tkPrevClose').addEventListener('click', pvClose);
+  $('tkPrev').addEventListener('click', function (e) { if (e.target === this) pvClose(); });
+  $('tkPrevDl').addEventListener('click', function () { if (PV.fid) downloadFile(PV.fid, this); });
+  document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && $('tkPrev').classList.contains('show')) { e.stopPropagation(); pvClose(); } }, true);
+  /** 書かれた HTML は、スクリプトの動かない枠（sandbox）の中で見せる */
+  function pvFrame(html) {
+    var fr = document.createElement('iframe');
+    fr.setAttribute('sandbox', '');
+    fr.setAttribute('title', 'ファイルの中身');
+    fr.srcdoc = '<!DOCTYPE html><meta charset="utf-8"><style>body{font-family:system-ui,"Hiragino Sans","Yu Gothic",sans-serif;font-size:14px;margin:12px;color:#222}' +
+      'table{border-collapse:collapse}td,th{border:1px solid #ccc;padding:3px 6px;vertical-align:top;white-space:pre-wrap}img{max-width:100%}</style>' + html;
+    $('tkPrevBody').innerHTML = ''; $('tkPrevBody').appendChild(fr);
+  }
+  function previewFile(fid) {
+    var f = T.files.filter(function (x) { return String(x.id) === String(fid); })[0];
+    if (!f) return;
+    PV.fid = f.id; PV.name = f.name;
+    pvShow(f.name + (f.ver > 1 ? '（第' + f.ver + '版）' : ''));
+    var ext = (/\.([a-z0-9]+)$/i.exec(f.name) || [])[1] || '';
+    ext = ext.toLowerCase();
+    if (['ppt', 'pptx', 'zip', 'doc', 'heic'].indexOf(ext) >= 0) {
+      pvMsg('このファイル（.' + ext + '）は、ここでは見られません。「ダウンロード」して開いてください。'); return;
+    }
+    google.script.run.withSuccessHandler(function (res) {
+      if (PV.fid !== f.id) return;
+      if (!res || !res.ok) { pvMsg((res && res.message) || '読み込めませんでした'); return; }
+      var bin = atob(res.data), bytes = new Uint8Array(bin.length);
+      for (var k = 0; k < bin.length; k++) bytes[k] = bin.charCodeAt(k);
+      var fail = function () { if (PV.fid === f.id) pvMsg('表示の部品を読み込めませんでした（インターネットにつながっているか確かめてください）。「ダウンロード」して開くこともできます。'); };
+      if (ext === 'pdf') {
+        loadLib('pdf').then(function (pdfjs) {
+          pdfjs.GlobalWorkerOptions.workerSrc = LIB.pdfWorker;
+          // 日本語の PDF の文字を出すための部品（CMap）もいっしょに読む
+          return pdfjs.getDocument({ data: bytes, isEvalSupported: false, cMapUrl: LIB.pdfBase + 'cmaps/', cMapPacked: true, standardFontDataUrl: LIB.pdfBase + 'standard_fonts/' }).promise;
+        }).then(function (doc) {
+          var body = $('tkPrevBody'); body.innerHTML = '';
+          var max = Math.min(doc.numPages, 30), w = Math.min(body.clientWidth || 800, 1000), ratio = window.devicePixelRatio || 1;
+          if (doc.numPages > max) body.insertAdjacentHTML('beforeend', '<p class="hint">はじめの ' + max + 'ページだけ見せています（全部で ' + doc.numPages + 'ページ）。続きは「ダウンロード」で。</p>');
+          var pn = 1;
+          (function page() {
+            if (pn > max || PV.fid !== f.id) return;
+            doc.getPage(pn++).then(function (pg) {
+              var vp0 = pg.getViewport({ scale: 1 }), vp = pg.getViewport({ scale: (w / vp0.width) * ratio });
+              var cv = document.createElement('canvas'); cv.width = vp.width; cv.height = vp.height; cv.setAttribute('aria-label', (pn - 1) + 'ページ');
+              body.appendChild(cv);
+              return pg.render({ canvasContext: cv.getContext('2d'), viewport: vp }).promise;
+            }).then(page, page);
+          })();
+        }).catch(function (e) { if (String(e).indexOf('load') >= 0) fail(); else pvMsg('この PDF は表示できませんでした。「ダウンロード」して開いてください。'); });
+      } else if (['png', 'jpg', 'jpeg', 'gif'].indexOf(ext) >= 0) {
+        var url = URL.createObjectURL(new Blob([bytes], { type: res.mime || 'image/' + (ext === 'jpg' ? 'jpeg' : ext) }));
+        $('tkPrevBody').innerHTML = '<img alt="' + esc(f.name) + '" src="' + url + '">';
+      } else if (['xlsx', 'xls', 'xlsm', 'csv'].indexOf(ext) >= 0) {
+        loadLib('xlsx').then(function (X) {
+          var wb = ext === 'csv' ? X.read(decodeText(bytes), { type: 'string', raw: true }) : X.read(bytes, { type: 'array' });
+          var show = function (i) {
+            Array.prototype.forEach.call($('tkPrevTabs').children, function (b, j) { b.classList.toggle('on', j === i); });
+            pvFrame(X.utils.sheet_to_html(wb.Sheets[wb.SheetNames[i]], { header: '', footer: '' }));
+          };
+          $('tkPrevTabs').innerHTML = wb.SheetNames.length > 1 ? wb.SheetNames.map(function (n, i) { return '<button class="small" data-sheet="' + i + '">' + esc(n) + '</button>'; }).join('') : '';
+          $('tkPrevTabs').onclick = function (e) { var b = e.target.closest('[data-sheet]'); if (b) show(+b.getAttribute('data-sheet')); };
+          show(0);
+        }).catch(function (e) { if (String(e).indexOf('load') >= 0) fail(); else pvMsg('このファイルは表示できませんでした。「ダウンロード」して開いてください。'); });
+      } else if (ext === 'docx') {
+        loadLib('docx').then(function (M) { return M.convertToHtml({ arrayBuffer: bytes.buffer }); })
+          .then(function (r) { pvFrame(r.value || '<p>（中身がありません）</p>'); })
+          .catch(function (e) { if (String(e).indexOf('load') >= 0) fail(); else pvMsg('このファイルは表示できませんでした。「ダウンロード」して開いてください。'); });
+      } else if (ext === 'txt') {
+        $('tkPrevBody').innerHTML = '<pre>' + esc(decodeText(bytes)) + '</pre>';
+      } else pvMsg('このファイルは、ここでは見られません。「ダウンロード」して開いてください。');
+    }).withFailureHandler(function () { pvMsg('読み込めませんでした（電波を確かめてください）'); }).apiTaskFileGet(state.token, fid);
+  }
+
   function downloadFile(fid, el) {
     el.disabled = true;
     call('apiTaskFileGet', [state.token, fid], function (res) {
@@ -1965,14 +2129,14 @@
   })();
 </script>
 
-<!-- 申請だけ／タスクだけのシステムにする切り替え（build.py が tasks と 【試し用】真成会 タスク を入れる） -->
+<!-- 申請だけ／タスクだけのシステムにする切り替え（build.py が tasks と 真成会 タスク を入れる） -->
 <style>
   #loginTitle .lt-org { display: block; font-size: 13px; font-weight: 700; color: var(--muted); letter-spacing: .2em; margin-bottom: 10px; }
   #loginTitle .lt-app { display: block; font-size: 24px; font-weight: 800; letter-spacing: -.01em; }
 </style>
 <script>
   (function () {
-    var APP = 'tasks', TITLE = '【試し用】真成会 タスク', NAME = 'タスク';
+    var APP = 'tasks', TITLE = '真成会 タスク', NAME = 'タスク';
     document.title = TITLE;
     $('appTitle').textContent = TITLE;
     // ログインの見出し：「真成会」を小さく上に、「〇〇ログイン」を大きく（2026-11-13 A案）
@@ -1992,112 +2156,18 @@
   })();
 </script>
 
-<!-- 試し用の画面だけに入れる（build.py が dist-test/ にだけ入れる。本番の dist/ には入らない）2026-11-19
-     役割ボタンで、ID・パスワードを入れずにその人として入る。中身は test_seed.sql で作った試し用の人の ID とパスワードを入れて「ログイン」を押すだけ。
-     本番のデータベースにはこの人たちはいないので、このボタンが本番に紛れても入れない -->
-<style>
-  #testBanner { position: sticky; top: 0; z-index: 50; background: #b42318; color: #fff; text-align: center; font-weight: 700; font-size: 13px; padding: 6px 8px; letter-spacing: .05em; }
-  #testRoles { position: fixed; right: 12px; bottom: 12px; z-index: 60; background: #fff; border: 2px solid #b42318; border-radius: 12px; padding: 8px 10px; box-shadow: 0 4px 16px rgba(0,0,0,.15); max-width: calc(100vw - 24px); }
-  #testRoles .tr-head { font-size: 12px; font-weight: 700; color: #b42318; margin-bottom: 6px; display: flex; justify-content: space-between; gap: 8px; }
-  #testRoles .tr-head button { border: 0; background: none; color: #b42318; cursor: pointer; font-size: 12px; padding: 0; }
-  #testRoles .tr-btns { display: flex; flex-wrap: wrap; gap: 6px; }
-  #testRoles .tr-btns button { border: 1px solid #d0d5dd; background: #f9fafb; border-radius: 8px; padding: 6px 10px; font-size: 13px; cursor: pointer; }
-  #testRoles .tr-btns button.on { background: #b42318; border-color: #b42318; color: #fff; }
-  #testRoles.closed .tr-btns { display: none; }
-  #testRoles.atLogin { display: none; }
-  body.has-test-roles { padding-bottom: 90px; }
-  @media (max-width: 600px) {
-    #testRoles { left: 8px; right: 8px; bottom: 8px; padding: 6px 8px; }
-    #testRoles .tr-btns button { padding: 5px 8px; font-size: 12px; }
-  }
-  #testRoleLogin { margin-top: 16px; padding-top: 14px; border-top: 1px dashed #d0d5dd; }
-  #testRoleLogin p { margin: 0 0 8px; font-size: 13px; color: #b42318; font-weight: 700; }
-  #testRoleLogin .tr-btns { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
-  #testRoleLogin button { display: block; width: 100%; padding: 10px; border-radius: 8px; border: 1px solid #d0d5dd; background: #fff; cursor: pointer; font-size: 14px; text-align: left; }
-  #testRoleLogin button small { display: block; color: #667085; font-size: 11px; margin-top: 2px; }
-</style>
+<!-- 本番の画面だけに入れる（build.py が dist/ にだけ入れる）2026-11-19
+     本番の画面が GitHub の test/ フォルダに置かれたら、止めて知らせる（試し用の場所から本番のデータに入らないように） -->
 <script>
-  // 置き場所の確認（2026-11-19：試し用の画面を本番の場所に上げてしまったことがあったため）
-  // GitHub Pages では /test/ の中にあるときだけ動く。手元の確認（localhost・ファイル）はそのまま動く
-  window.__placeOk = (function () {
-    var h = location.hostname, path = location.pathname;
-    if (location.protocol === 'file:' || h === 'localhost' || h === '127.0.0.1') return true;
-    return /\/test\//.test(path);
-  })();
-  if (!window.__placeOk) {
+  (function () {
+    if (!/\/test\//.test(location.pathname)) return;
     var stop = document.createElement('div');
     stop.id = 'placeStop';
-    stop.setAttribute('style', 'position:fixed;inset:0;z-index:9999;background:#b42318;color:#fff;display:flex;align-items:center;justify-content:center;padding:24px;text-align:center;font-size:17px;line-height:1.8;font-weight:700');
-    stop.innerHTML = '<div>これは<u>試し用</u>の画面です。本番の場所に置かれているため、止めています。<br>' +
-      '<span style="font-size:14px;font-weight:400">GitHub のいちばん上（本番）には、ZIP の <b>supabase/dist/</b> の shinsei.html・tasks.html を上げてください。<br>' +
-      '試し用の画面（supabase/dist-test/）は <b>test/</b> フォルダに上げます。</span></div>';
+    stop.setAttribute('style', 'position:fixed;inset:0;z-index:9999;background:#1d2939;color:#fff;display:flex;align-items:center;justify-content:center;padding:24px;text-align:center;font-size:17px;line-height:1.8;font-weight:700');
+    stop.innerHTML = '<div>これは<u>本番</u>の画面です。試し用の場所（test/）に置かれているため、止めています。<br>' +
+      '<span style="font-size:14px;font-weight:400">test/ フォルダには、ZIP の <b>supabase/dist-test/</b> の shinsei.html・tasks.html を上げてください。</span></div>';
     document.body.appendChild(stop);
-    // 試し用のデータベースにつながらないよう、ログインもできなくする
     document.querySelectorAll('#view-login input, #view-login button').forEach(function (el) { el.disabled = true; });
-  }
-  (function () {
-    if (!window.__placeOk) return;
-    var ROLES = [{"id": "jimucho", "label": "理事", "note": "理事・事務長（理事長ではない）・承認する"}, {"id": "ishi", "label": "医師", "note": "一般・医師休暇申請が出せる"}, {"id": "kanri", "label": "管理者", "note": "管理者・看護の人の申請を承認"}, {"id": "kango", "label": "一般", "note": "一般・申請を出す側"}, {"id": "system", "label": "システム", "note": "ユーザー管理・様式の設定だけ"}];
-    var PW = "test1234";
-    var current = '';
-
-    var banner = document.createElement('div');
-    banner.id = 'testBanner';
-    banner.textContent = '試し用の画面です（本番とは別のデータ。ここで何をしても本番には影響しません）';
-    document.body.insertBefore(banner, document.body.firstChild);
-
-    function enter(id) {
-      current = id;
-      mark();
-      if (state.token) logout();          // 入っていれば一度出てから
-      $('loginId').value = id;
-      $('loginPw').value = PW;
-      var form = document.querySelector('#view-login form');
-      if (form.requestSubmit) form.requestSubmit(); else login({ preventDefault: function () {} });
-    }
-    window.__testEnter = enter;   // ボタンのない試し用の人（理事長）で入るとき（確認用）
-    function mark() {
-      document.querySelectorAll('#testRoles .tr-btns button').forEach(function (b) { b.classList.toggle('on', b.dataset.id === current); });
-    }
-
-    // ログイン画面のボタン
-    var box = document.createElement('div');
-    box.id = 'testRoleLogin';
-    box.innerHTML = '<p>試し用：ボタンで、その役割として入れます</p><div class="tr-btns"></div>';
-    ROLES.forEach(function (r) {
-      var b = document.createElement('button');
-      b.type = 'button';
-      b.textContent = r.label;
-      var s = document.createElement('small'); s.textContent = r.note; b.appendChild(s);
-      b.onclick = function () { enter(r.id); };
-      box.querySelector('.tr-btns').appendChild(b);
-    });
-    $('view-login').appendChild(box);
-
-    // どの画面からでも切り替えられる小さな枠（右下）
-    var panel = document.createElement('div');
-    panel.id = 'testRoles';
-    panel.innerHTML = '<div class="tr-head"><span>試し用：役割を切り替える</span><button type="button">たたむ</button></div><div class="tr-btns"></div>';
-    ROLES.forEach(function (r) {
-      var b = document.createElement('button');
-      b.type = 'button'; b.dataset.id = r.id; b.textContent = r.label; b.title = r.note;
-      b.onclick = function () { enter(r.id); };
-      panel.querySelector('.tr-btns').appendChild(b);
-    });
-    var tog = panel.querySelector('.tr-head button');
-    tog.onclick = function () { panel.classList.toggle('closed'); tog.textContent = panel.classList.contains('closed') ? 'ひらく' : 'たたむ'; };
-    document.body.appendChild(panel);
-    document.body.classList.add('has-test-roles');
-    // ログイン画面ではボタンがあるので、右下の枠は出さない。スマホでは最初はたたんでおく
-    var loginView = $('view-login');
-    var sync = function () { panel.classList.toggle('atLogin', !loginView.classList.contains('hidden')); };
-    new MutationObserver(sync).observe(loginView, { attributes: true, attributeFilter: ['class'] });
-    sync();
-    if (window.innerWidth <= 600) { panel.classList.add('closed'); tog.textContent = 'ひらく'; }
-
-    // ID とパスワードで入ったときも、どの役割かを印で示す
-    var prevSetMe = window.setMe;
-    window.setMe = function (me) { prevSetMe(me); current = me.id; mark(); };
   })();
 </script>
 
