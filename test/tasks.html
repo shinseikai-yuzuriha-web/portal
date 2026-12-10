@@ -1358,6 +1358,16 @@
   .tk-notes li.mine { align-self: flex-end; background: var(--primary-light, #e6f0ec); }
   .tk-notes .tk-nb { white-space: pre-wrap; overflow-wrap: anywhere; }
   .tk-notes .tk-nh { font-size: 12px; color: var(--muted); }
+  /* 確認の小窓は、タスクの小窓より前に出す（タスクの削除・ファイルを消すとき。前はうしろに隠れていた） */
+  #confirmDialog { z-index: 15; }
+  /* 付けたファイル（2026-12-10） */
+  .tk-files { list-style: none; margin: 8px 0 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+  .tk-files li { display: flex; align-items: center; gap: 8px; background: var(--bg); border-radius: 8px; padding: 6px 10px; }
+  .tk-files .tk-fopen { flex: 1; min-width: 0; text-align: left; background: none; border: 0; padding: 0; color: var(--primary, #2563eb); text-decoration: underline; cursor: pointer; overflow-wrap: anywhere; justify-content: flex-start; }
+  .tk-files .tk-fmeta { font-size: 12px; color: var(--muted); white-space: nowrap; }
+  .tk-fwarn { margin: 6px 0 0; padding: 8px 10px; border-radius: 8px; background: #fff7e6; color: #8a5a00; font-size: 13px; }
+  .tk-fadd { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 8px; }
+  .tk-fadd input[type=file] { flex: 1; min-width: 0; font-size: 13px; }
   .tk-sec { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--line); }
   .tk-sec h3 { font-size: 14px; margin: 0; }
   #uTaskBox { border-top: 1px dashed var(--line); margin-top: 14px; padding-top: 6px; }
@@ -1599,7 +1609,7 @@
         (t.mark ? '<span class="tk-chip mark">' + esc(t.mark) + '</span>' : '') +
         (t.status === '進行中' ? '<span class="tk-chip prog">進行中</span>' : '') + dueChip(t) +
         (who ? '<span>' + who + '</span>' : '') + '<span>公開：' + visText(t) + '</span>' +
-        (t.notes ? '<span>連絡 ' + t.notes + '件</span>' : '') + '</span></button></li>';
+        (t.notes ? '<span>連絡 ' + t.notes + '件</span>' : '') + (t.files ? '<span>📎 ' + t.files + '件</span>' : '') + '</span></button></li>';
     }).join('') : (dueF || statF || q) ? '<li class="tk-empty">条件に合うタスクはありません。「条件を戻す」で全部出ます。</li>' : '<li class="tk-empty">' + (T.tab === 'mine' ? 'いまのタスクはありません。「＋ 新しいタスク」から登録できます。' : T.tab === 'asked' ? '依頼中のタスクはありません。' : '見られるタスクはありません。') + '</li>';
     $('tkNote').textContent = !showDone && hiddenDone ? '完了したタスクが ' + hiddenDone + ' 件あります（「完了も表示」で出ます）。' : '';
   }
@@ -1621,7 +1631,7 @@
   function findTask(id) { for (var i = 0; i < T.tasks.length; i++) if (String(T.tasks[i].id) === String(id)) return T.tasks[i]; return null; }
   function openTask(id) {
     call('apiTaskGet', [state.token, id], function (res) {
-      T.open = res.task; T.notes = res.notes; T.showNotes = res.showNotes; T.edit = null;
+      T.open = res.task; T.notes = res.notes; T.files = res.files || []; T.fileKeep = res.fileKeepDays || 30; T.fileExpire = res.fileExpire || ''; T.showNotes = res.showNotes; T.edit = null;
       renderDialog(); $('tkDialog').classList.add('show'); $('tkDialog').scrollTop = 0;
       load();   // 目印を消した状態に更新
     });
@@ -1661,9 +1671,26 @@
           '<div class="row" style="margin-top:6px"><span class="spacer"></span><button class="primary" data-act="note">送る</button></div>' : '') +
         '</div>';
     }
+    // 付けたファイル（2026-12-10 照屋さんの依頼）：見られるのは連絡と同じ人。付けられるのは担当者と頼んだ人
+    var files = '';
+    if (T.showNotes && (T.files.length || t.canNote)) {
+      files = '<div class="tk-sec"><h3>ファイル</h3>' +
+        // 自動で消すお知らせ（2026-12-10）
+        (T.fileExpire && T.files.length ? '<p class="tk-fwarn">⚠️ このタスクは完了したので、ファイルは <b>' + esc(fmtDue(T.fileExpire)) + '</b> に自動で消えます。大事なものはダウンロードしておいてください。</p>'
+          : '<p class="hint" style="margin:4px 0 0">ファイルは、タスクが完了してから ' + T.fileKeep + '日で自動で消えます。大事なものはダウンロードしておいてください。</p>') +
+        (T.files.length ? '<ul class="tk-files">' + T.files.map(function (f) {
+          return '<li><button class="tk-fopen" data-file="' + f.id + '" title="押すとダウンロード">' + esc(f.name) + '</button>' +
+            '<span class="tk-fmeta">' + fmtSize(f.size) + '・' + esc(f.byName) + '・' + esc(f.at) + '</span>' +
+            (f.canDel ? '<button class="small" data-fdel="' + f.id + '" aria-label="' + esc(f.name) + ' を消す">消す</button>' : '') + '</li>'; }).join('') + '</ul>'
+          : '<p class="hint" style="margin:6px 0 0">まだファイルはありません。</p>') +
+        (t.canNote && t.status !== '完了' ? '<div class="tk-fadd"><input type="file" id="tkFile" multiple accept=".pdf,.xlsx,.xls,.xlsm,.csv,.docx,.doc,.pptx,.ppt,.txt,.png,.jpg,.jpeg,.gif,.heic,.zip">' +
+          '<button class="primary small" data-act="fadd">付ける</button></div>' +
+          '<p class="hint" style="margin:4px 0 0">PDF・エクセル・ワード・画像など。1つ 5MB まで、1つのタスクに 10件まで。相手に Mattermost でお知らせします。患者さん・利用者さんの名前が入ったファイルは付けないでください。</p>' : '') +
+        '</div>';
+    }
     var foot = t.canEdit ? '<div class="row tk-sec"><button class="small danger" data-act="del">削除</button><span class="spacer"></span><button data-act="edit">内容を直す</button></div>'
       : '<p class="hint tk-sec">' + (t.canDone ? '内容を変えられるのは、指示した人（' + esc(t.creatorName) + 'さん）だけです。' : 'このタスクは見るだけです。') + '</p>';
-    $('tkDialogBody').innerHTML = head + rows + status + notes + foot + '<div class="msg" id="tkMsg"></div>';
+    $('tkDialogBody').innerHTML = head + rows + status + notes + files + foot + '<div class="msg" id="tkMsg"></div>';
   }
 
   // ---- 登録・編集フォーム ----
@@ -1749,8 +1776,19 @@
       call('apiTaskStatus', [state.token, T.open.id, st.getAttribute('data-st')], function () { reopen(); }, 'tkMsg');
       return;
     }
+    var fo = ev.target.closest('[data-file]');
+    if (fo && T.open) { downloadFile(fo.getAttribute('data-file'), fo); return; }
+    var fd = ev.target.closest('[data-fdel]');
+    if (fd && T.open) {
+      var fid = fd.getAttribute('data-fdel'), fname = (T.files.filter(function (x) { return String(x.id) === fid; })[0] || {}).name || '';
+      confirmBox('ファイルを消す', '「' + fname + '」を消します。元に戻せません。', function () {
+        call('apiTaskFileDel', [state.token, fid], function () { reopen(); }, 'tkMsg');
+      });
+      return;
+    }
     var b = ev.target.closest('[data-act]'); if (!b) return;
     var a = b.getAttribute('data-act');
+    if (a === 'fadd') { addFiles(b); return; }
     if (a === 'close') closeTk();
     if (a === 'cancel') { if (T.open) { T.edit = null; renderDialog(); } else closeTk(); }
     if (a === 'edit') {
@@ -1782,6 +1820,43 @@
     }
   });
   function reopen() { if (T.open) openTask(T.open.id); }
+
+  // ---- ファイル（2026-12-10）----
+  function fmtSize(n) { return n >= 1048576 ? (n / 1048576).toFixed(1) + 'MB' : Math.max(1, Math.round(n / 1024)) + 'KB'; }
+  var FILE_MAX = 5 * 1024 * 1024;
+  function addFiles(btn) {
+    var inp = $('tkFile'), list = inp && inp.files ? Array.prototype.slice.call(inp.files) : [];
+    if (!list.length) { setMsg('tkMsg', '付けるファイルを選んでください'); return; }
+    var big = list.filter(function (f) { return f.size > FILE_MAX; });
+    if (big.length) { setMsg('tkMsg', big.map(function (f) { return f.name; }).join('、') + ' は 5MB をこえているので付けられません'); return; }
+    if (T.files.length + list.length > 10) { setMsg('tkMsg', '1つのタスクに付けられるファイルは 10件までです（あと ' + Math.max(0, 10 - T.files.length) + '件）'); return; }
+    btn.disabled = true;
+    var id = T.open.id, i = 0;
+    setMsg('tkMsg', '送っています…', 'info');
+    (function next() {
+      if (i >= list.length) { btn.disabled = false; reopen(); return; }
+      var f = list[i++], rd = new FileReader();
+      rd.onload = function () {
+        var b64 = String(rd.result).replace(/^data:[^,]*,/, '');
+        call('apiTaskFileAdd', [state.token, id, f.name, f.type || '', b64], function () { next(); }, 'tkMsg');
+        setTimeout(function () { btn.disabled = false; }, 15000);
+      };
+      rd.onerror = function () { btn.disabled = false; setMsg('tkMsg', f.name + ' を読み込めませんでした'); };
+      rd.readAsDataURL(f);
+    })();
+  }
+  function downloadFile(fid, el) {
+    el.disabled = true;
+    call('apiTaskFileGet', [state.token, fid], function (res) {
+      el.disabled = false;
+      var bin = atob(res.data), arr = new Uint8Array(bin.length);
+      for (var k = 0; k < bin.length; k++) arr[k] = bin.charCodeAt(k);
+      var url = URL.createObjectURL(new Blob([arr], { type: res.mime || 'application/octet-stream' }));
+      var a = document.createElement('a'); a.href = url; a.download = res.name; document.body.appendChild(a); a.click();
+      setTimeout(function () { URL.revokeObjectURL(url); a.remove(); }, 2000);
+    }, 'tkMsg');
+    setTimeout(function () { el.disabled = false; }, 10000);
+  }
 
   // ---- 管理画面のユーザー編集に「タスク表の設定」を足す（管理者用） ----
   (function () {
