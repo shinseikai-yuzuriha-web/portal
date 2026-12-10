@@ -1683,7 +1683,7 @@
             '<span class="tk-fmeta">' + fmtSize(f.size) + '・' + esc(f.byName) + '・' + esc(f.at) + '</span>' +
             (f.canDel ? '<button class="small" data-fdel="' + f.id + '" aria-label="' + esc(f.name) + ' を消す">消す</button>' : '') + '</li>'; }).join('') + '</ul>'
           : '<p class="hint" style="margin:6px 0 0">まだファイルはありません。</p>') +
-        (t.canNote && t.status !== '完了' ? '<div class="tk-fadd"><input type="file" id="tkFile" multiple accept=".pdf,.xlsx,.xls,.xlsm,.csv,.docx,.doc,.pptx,.ppt,.txt,.png,.jpg,.jpeg,.gif,.heic,.zip">' +
+        (t.canNote && t.status !== '完了' ? '<div class="tk-fadd"><input type="file" id="tkFile" multiple accept="' + FILE_ACCEPT + '">' +
           '<button class="primary small" data-act="fadd">付ける</button></div>' +
           '<p class="hint" style="margin:4px 0 0">PDF・エクセル・ワード・画像など。1つ 5MB まで、1つのタスクに 10件まで。相手に Mattermost でお知らせします。患者さん・利用者さんの名前が入ったファイルは付けないでください。</p>' : '') +
         '</div>';
@@ -1737,6 +1737,9 @@
         '<div class="tk-cats' + (e.vis === 'people' ? '' : ' hidden') + '" id="tkVisUsers">' + people + '</div></div>' +
       '<p class="hint" style="margin:6px 0 0">' + (T.me.seeAll ? '' : '理事長は、どのタスクも見られます。') + '内容を変えられるのは頼んだ人だけです。担当者ができるのは「完了」と連絡だけです。</p>' +
       '<div class="msg" id="tkMsg"></div>' +
+      // 新しいタスクのときは、ここでファイルも付けられる（2026-12-10 米須さん「ファイルを入れるところないよ」）
+      (isNew ? '<label for="tkFile" style="margin-top:12px">ファイル（任意）</label><div class="tk-fadd" style="margin-top:4px"><input type="file" id="tkFile" multiple accept="' + FILE_ACCEPT + '"></div>' +
+        '<p class="hint" style="margin:4px 0 0">PDF・エクセル・ワード・画像など。1つ 5MB まで、10件まで。タスクが完了してから ' + (T.fileKeep || 30) + '日で自動で消えるので、大事なものはダウンロードしておいてください。あとから、タスクを開いて付けることもできます。</p>' : '') +
       '<div class="row" style="margin-top:16px"><span class="spacer"></span><button class="primary" data-act="save">' + (isNew ? '登録する' : '保存する') + '</button></div>';
   }
   function readForm() {
@@ -1801,9 +1804,19 @@
       if (!e.title.trim()) { setMsg('tkMsg', 'やることを入れてください'); $('tkTitle').focus(); return; }
       if (e.vis === 'cats' && !e.visCats.length) { setMsg('tkMsg', '見せるカテゴリを1つ以上選んでください'); return; }
       if (e.vis === 'people' && !e.visUsers.length) { setMsg('tkMsg', '見せる人を1人以上選んでください'); return; }
+      var pick = !T.open && $('tkFile') && $('tkFile').files ? Array.prototype.slice.call($('tkFile').files) : [];
+      var bad = checkFiles(pick, 0);
+      if (bad) { setMsg('tkMsg', bad); return; }
       b.disabled = true;
       call('apiTaskSave', [state.token, e], function (res) {
-        if (T.open) { reopen(); } else { closeTk(); load(); }
+        if (T.open) { reopen(); return; }
+        if (!pick.length || !res.id) { closeTk(); load(); return; }
+        // 登録できたら、選んだファイルを付けて、そのタスクを開く
+        uploadFiles(res.id, pick, function (err) {
+          load();
+          openTask(res.id);
+          if (err) setTimeout(function () { setMsg('tkMsg', 'タスクは登録しましたが、' + err); }, 600);
+        });
       }, 'tkMsg');
       setTimeout(function () { b.disabled = false; }, 1500);
     }
@@ -1824,26 +1837,43 @@
   // ---- ファイル（2026-12-10）----
   function fmtSize(n) { return n >= 1048576 ? (n / 1048576).toFixed(1) + 'MB' : Math.max(1, Math.round(n / 1024)) + 'KB'; }
   var FILE_MAX = 5 * 1024 * 1024;
-  function addFiles(btn) {
-    var inp = $('tkFile'), list = inp && inp.files ? Array.prototype.slice.call(inp.files) : [];
-    if (!list.length) { setMsg('tkMsg', '付けるファイルを選んでください'); return; }
+  var FILE_ACCEPT = '.pdf,.xlsx,.xls,.xlsm,.csv,.docx,.doc,.pptx,.ppt,.txt,.png,.jpg,.jpeg,.gif,.heic,.zip';
+  /** 送る前の確かめ。だめなら理由の文、よければ '' */
+  function checkFiles(list, have) {
     var big = list.filter(function (f) { return f.size > FILE_MAX; });
-    if (big.length) { setMsg('tkMsg', big.map(function (f) { return f.name; }).join('、') + ' は 5MB をこえているので付けられません'); return; }
-    if (T.files.length + list.length > 10) { setMsg('tkMsg', '1つのタスクに付けられるファイルは 10件までです（あと ' + Math.max(0, 10 - T.files.length) + '件）'); return; }
-    btn.disabled = true;
-    var id = T.open.id, i = 0;
-    setMsg('tkMsg', '送っています…', 'info');
+    if (big.length) return big.map(function (f) { return f.name; }).join('、') + ' は 5MB をこえているので付けられません';
+    if (have + list.length > 10) return '1つのタスクに付けられるファイルは 10件までです（あと ' + Math.max(0, 10 - have) + '件）';
+    return '';
+  }
+  /** 1つずつ送る。done(err) の err は失敗したときの文 */
+  function uploadFiles(id, list, done) {
+    var i = 0;
     (function next() {
-      if (i >= list.length) { btn.disabled = false; reopen(); return; }
+      if (i >= list.length) { done(''); return; }
       var f = list[i++], rd = new FileReader();
       rd.onload = function () {
         var b64 = String(rd.result).replace(/^data:[^,]*,/, '');
-        call('apiTaskFileAdd', [state.token, id, f.name, f.type || '', b64], function () { next(); }, 'tkMsg');
-        setTimeout(function () { btn.disabled = false; }, 15000);
+        google.script.run
+          .withSuccessHandler(function (res) { if (res && res.ok) next(); else done(f.name + '：' + ((res && res.message) || '付けられませんでした')); })
+          .withFailureHandler(function () { done(f.name + ' を送れませんでした（電波を確かめてください）'); })
+          .apiTaskFileAdd(state.token, id, f.name, f.type || '', b64);
       };
-      rd.onerror = function () { btn.disabled = false; setMsg('tkMsg', f.name + ' を読み込めませんでした'); };
+      rd.onerror = function () { done(f.name + ' を読み込めませんでした'); };
       rd.readAsDataURL(f);
     })();
+  }
+  function addFiles(btn) {
+    var inp = $('tkFile'), list = inp && inp.files ? Array.prototype.slice.call(inp.files) : [];
+    if (!list.length) { setMsg('tkMsg', '付けるファイルを選んでください'); return; }
+    var bad = checkFiles(list, T.files.length);
+    if (bad) { setMsg('tkMsg', bad); return; }
+    btn.disabled = true;
+    setMsg('tkMsg', '送っています…', 'info');
+    uploadFiles(T.open.id, list, function (err) {
+      btn.disabled = false;
+      reopen();
+      if (err) setTimeout(function () { setMsg('tkMsg', err); }, 600);
+    });
   }
   function downloadFile(fid, el) {
     el.disabled = true;
