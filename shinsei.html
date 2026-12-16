@@ -1423,6 +1423,27 @@
     .sh-rows dt { border-bottom: 0; padding-bottom: 0; }
     .sh-rows dd { padding-top: 2px; }
   }
+  /* 申請に付けるファイル（2026-12-16） */
+  .sh-files { list-style: none; margin: 6px 0 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+  .sh-files li { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; background: var(--bg); border-radius: 8px; padding: 6px 10px; }
+  .sh-files .sh-fname { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+  .sh-files .sh-fopen { flex: 1; min-width: 0; text-align: left; background: none; border: 0; padding: 0; color: var(--primary, #2563eb); text-decoration: underline; cursor: pointer; overflow-wrap: anywhere; justify-content: flex-start; }
+  .sh-fmeta { font-size: 12px; color: var(--muted); white-space: nowrap; }
+  .sh-fsec { margin-top: 14px; padding-top: 10px; border-top: 1px solid var(--line); }
+  .sh-fsec h3 { font-size: 14px; margin: 0; }
+  .sh-fadd { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 8px; }
+  .sh-fadd input[type=file] { flex: 1; min-width: 0; font-size: 13px; }
+  .sh-fwarn { margin: 6px 0 0; padding: 8px 10px; border-radius: 8px; background: #fff7e6; color: #8a5a00; font-size: 13px; }
+  #shPrev { z-index: 14; }
+  .sh-prev { max-width: 1000px; width: calc(100vw - 24px); }
+  .sh-prev-head b { overflow-wrap: anywhere; }
+  .sh-prev-tabs { display: flex; gap: 6px; flex-wrap: wrap; margin: 8px 0 0; }
+  .sh-prev-tabs button.on { background: var(--primary, #4f46e5); color: #fff; }
+  .sh-prev-body { margin-top: 10px; min-height: 120px; }
+  .sh-prev-body img { max-width: 100%; height: auto; display: block; margin: 0 auto; }
+  .sh-prev-body canvas { width: 100%; height: auto; display: block; margin: 0 auto 10px; box-shadow: 0 1px 4px rgba(0,0,0,.15); }
+  .sh-prev-body iframe { width: 100%; height: 70vh; border: 1px solid var(--line); border-radius: 8px; background: #fff; }
+  .sh-prev-body pre { white-space: pre-wrap; overflow-wrap: anywhere; background: var(--bg); padding: 10px; border-radius: 8px; max-height: 70vh; overflow: auto; }
 </style>
 
 <section id="view-shinsei" class="hidden">
@@ -1490,6 +1511,15 @@
 <div class="overlay" id="shDialog">
   <div class="dialog" id="shDialogBody"></div>
 </div>
+<!-- 申請に付けたファイルのプレビュー（2026-12-16） -->
+<div class="overlay" id="shPrev" role="dialog" aria-modal="true" aria-labelledby="shPrevName">
+  <div class="dialog sh-prev">
+    <div class="row sh-prev-head"><b id="shPrevName"></b><span class="spacer"></span>
+      <button class="small" id="shPrevDl">ダウンロード</button><button class="small" id="shPrevClose">閉じる</button></div>
+    <div id="shPrevTabs" class="sh-prev-tabs"></div>
+    <div id="shPrevBody" class="sh-prev-body"></div>
+  </div>
+</div>
 
 <script>
 (function () {
@@ -1525,7 +1555,8 @@
   window.resetToLogin = function (message) {
     S = fresh();
     // 前の人の申請が画面の裏に残らないよう、申請画面の中身をすべて消す（共用PC対策）
-    ['shForm', 'shEd', 'shMine', 'shPending', 'shAll', 'shSummary', 'shTypes', 'shDialogBody', 'shTabs'].forEach(function (id) { $(id).innerHTML = ''; });
+    ['shForm', 'shEd', 'shMine', 'shPending', 'shAll', 'shSummary', 'shTypes', 'shDialogBody', 'shTabs', 'shPrevBody', 'shPrevName'].forEach(function (id) { $(id).innerHTML = ''; });
+    $('shPrev').classList.remove('show');
     $('shFltQ').value = ''; $('shFltType').value = ''; $('shFltStatus').value = '';
     $('shForm').classList.add('hidden'); $('shPick').classList.remove('hidden');
     var hc = $('shHomeCard'); if (hc) hc.remove();
@@ -1753,7 +1784,8 @@
     var mem = remember() || {};
     if (!vals.dept && mem.dept) vals.dept = mem.dept;
     if (!vals.job && mem.job) vals.job = mem.job;
-    S.form = { type: typeId, step: 'edit', values: vals, resubmitOf: resubmitOf || '' };
+    S.fdrafts = S.fdrafts || {};
+    S.form = { type: typeId, step: 'edit', values: vals, resubmitOf: resubmitOf || '', files: (S.fdrafts[typeId] || []).slice() };
     $('shPick').classList.add('hidden');
     $('shForm').classList.remove('hidden');
     renderForm();
@@ -1779,17 +1811,20 @@
         S.cfg.common.map(function (f) { return fieldHTML(f, F.values[f.k]); }).join('') +
         (t.fields.length && t.fields[0].type === 'head' ? '' : '<div class="sh-sect">' + esc(t.label) + 'の内容</div>') +
         t.fields.map(function (f) { return fieldHTML(f, F.values[f.k], t.fields); }).join('') +
-        (t.range ? '<div class="sh-wide sh-calc" id="shCalc"></div>' : '') + '</div>' +
+        (t.range ? '<div class="sh-wide sh-calc" id="shCalc"></div>' : '') + '</div>' + (t.files ? formFilesHTML() : '') +
         '<div class="sh-actions"><button type="button" data-act="back" class="sh-left">← 一覧に戻る</button><button type="button" data-act="clear">入力をクリア</button><button type="submit" class="primary">確認へ進む</button></div>' +
         '<p class="hint" style="text-align:right;margin:6px 0 0">一覧に戻っても、入力した内容はこの画面を閉じるまで残ります。</p></form>';
       updateCalc();
     } else if (F.step === 'review') {
       box.innerHTML = head + '<p class="hint">内容を確認して提出してください。提出後は直せません（差し戻されたときは再申請できます）。</p>' +
-        '<dl class="sh-rows"><dt>申請者</dt><dd>' + esc(S.cfg.myName) + '</dd>' + rowsHTML(formDefs(), F.values, t.range) + '</dl>' +
+        '<dl class="sh-rows"><dt>申請者</dt><dd>' + esc(S.cfg.myName) + '</dd>' + rowsHTML(formDefs(), F.values, t.range) +
+        (t.files && (F.files.length || F.resubmitOf) ? '<dt>資料（ファイル）</dt><dd>' + (F.files.length ? F.files.map(function (f) { return esc(f.name) + '（' + fmtSize(f.size) + '）'; }).join('<br>') : 'なし') +
+          (F.resubmitOf ? '<br><span class="hint">前の申請に付けたファイルは、そのまま引き継ぎます</span>' : '') + '</dd>' : '') + '</dl>' +
         '<div class="sh-actions"><button data-act="back" class="sh-left">← 一覧に戻る</button><button data-act="edit">戻って直す</button><button class="primary" data-act="submit"' + (S.busy ? ' disabled' : '') + '>' +
         (S.busy ? '提出中…' : 'この内容で提出') + '</button></div><div class="msg" id="shSubmitMsg"></div>';
     } else {
       box.innerHTML = head + '<div class="sh-done"><p style="margin:0">提出しました。申請番号</p><span class="sh-no">' + esc(F.no) + '</span>' +
+        (F.fileErr ? '<p class="sh-fwarn" style="text-align:left">⚠️ 申請は出せましたが、ファイルを付けられませんでした。「自分の申請」から付け直してください。<br>' + esc(F.fileErr) + '</p>' : '') +
         '<p class="hint" style="margin:0">承認する人に Mattermost でお知らせしました。確認が進むと「自分の申請」で状況が変わります。</p>' +
         '<div class="sh-actions" style="justify-content:center"><button data-act="another">別の申請を作成</button><button class="primary" data-act="mine">自分の申請を見る</button></div></div>';
     }
@@ -1843,12 +1878,16 @@
     var F = S.form;
     S.busy = true; renderForm();
     run('apiShinseiSubmit', [state.token, F.type, F.values, F.resubmitOf], function (res) {
-      S.busy = false;
       remember({ dept: F.values.dept, job: F.values.job });
-      delete S.drafts[F.type];
-      F.step = 'done'; F.no = res.no;
-      renderForm();
-      load(false);
+      delete S.drafts[F.type]; delete S.fdrafts[F.type];
+      F.no = res.no;
+      var finish = function (err) {
+        S.busy = false;
+        F.step = 'done'; F.fileErr = err || ''; F.files = [];
+        renderForm();
+        load(false);
+      };
+      if (F.files && F.files.length) uploadFiles(res.no, F.files, finish); else finish('');
     }, function (m) {
       S.busy = false; renderForm(); setMsg('shSubmitMsg', m);
     });
@@ -1873,10 +1912,22 @@
     if (!b) return;
     var a = b.getAttribute('data-act');
     if (a === 'back' || a === 'another') closeForm();
-    if (a === 'clear') { delete S.drafts[S.form.type]; openForm(S.form.type, {}, S.form.resubmitOf); }
+    if (a === 'clear') { delete S.drafts[S.form.type]; delete S.fdrafts[S.form.type]; openForm(S.form.type, {}, S.form.resubmitOf); }
     if (a === 'edit') { S.form.step = 'edit'; renderForm(); }
     if (a === 'submit') submitForm();
     if (a === 'mine') { closeForm(); load(false, function () { openTab('mine'); }); }
+    if (a === 'fdrop') { S.form.files.splice(+b.getAttribute('data-i'), 1); S.fdrafts[S.form.type] = S.form.files.slice(); refreshFormFiles(); }
+  });
+  // 申請の入力で選んだファイル（提出のあとに送る）
+  $('shForm').addEventListener('change', function (e) {
+    if (e.target.id !== 'shFile' || !S.form) return;
+    var list = Array.prototype.slice.call(e.target.files || []);
+    e.target.value = '';
+    var bad = checkFiles(list, S.form.files.length);
+    if (bad) { setMsg('shFileMsg', bad); return; }
+    S.form.files = S.form.files.concat(list);
+    S.fdrafts[S.form.type] = S.form.files.slice();
+    refreshFormFiles();
   });
 
   // ---- 一覧 ----
@@ -1961,7 +2012,7 @@
       judge = '<div class="sh-judge"><p class="hint" style="margin:0 0 6px">' + esc(r.waitingFor) + 'として判定します。承認すると次の段へ進み、最後の段の承認で完了します。</p>' +
         '<label for="shComment" style="color:var(--text);font-weight:bold">コメント（差し戻し・却下は必須）</label>' +
         '<textarea id="shComment" placeholder="例：日付を確認のうえ再申請してください">' + esc(cmt) + '</textarea>' +
-        (c && c.key !== 'undo' ? '<p>「' + esc(c.label) + '」で確定します。よろしいですか？</p><div class="row"><button data-act="cancel">やめる</button><button class="' +
+        (c && c.key !== 'undo' && c.key !== 'fdel' ? '<p>「' + esc(c.label) + '」で確定します。よろしいですか？</p><div class="row"><button data-act="cancel">やめる</button><button class="' +
           (c.key === 'approved' ? 'sh-ok' : 'primary') + '" data-act="do"' + (S.busy ? ' disabled' : '') + '>' + (S.busy ? '保存中…' : esc(c.label) + 'する') + '</button></div>'
            : '<div class="row" style="margin-top:8px"><button data-j="rejected">却下</button><button data-j="returned">差し戻し</button><button class="sh-ok" data-j="approved">承認する</button></div>') +
         '<div class="msg" id="shJudgeMsg"></div></div>';
@@ -1980,7 +2031,7 @@
       '</b><br><span class="sh-no">' + esc(r.no) + '</span></div><span class="spacer"></span><button class="small" data-act="close">閉じる</button></div>' +
       dec + (r.changed ? '<p class="sh-note">判定のあとに申請内容がシート上で変更されています。内容を確認してください。</p>' : '') +
       '<dl class="sh-rows"><dt>申請者</dt><dd>' + esc(r.applicantName) + '</dd><dt>提出日時</dt><dd>' + esc(r.submittedAt) + '</dd>' +
-      (r.resubmitOf ? '<dt>再申請元</dt><dd class="sh-no">' + esc(r.resubmitOf) + '</dd>' : '') + rowsHTML(r.defs, r.fields, r.range) + '</dl>' + judge;
+      (r.resubmitOf ? '<dt>再申請元</dt><dd class="sh-no">' + esc(r.resubmitOf) + '</dd>' : '') + rowsHTML(r.defs, r.fields, r.range) + '</dl>' + dlgFilesHTML(r) + judge;
   }
   /** 承認の流れ：各段の名前と結果 */
   function flowHTML(r) {
@@ -2001,6 +2052,15 @@
     var b = e.target.closest('[data-act]');
     if (!b) return;
     var a = b.getAttribute('data-act'), r = findRec(S.open);
+    if (a === 'fview') { previewFile(r, b.getAttribute('data-fid')); return; }
+    if (a === 'fdl') { downloadFile(b.getAttribute('data-fid'), b); return; }
+    if (a === 'fdel') { S.confirm = { key: 'fdel', fid: b.getAttribute('data-fid') }; renderDialog(); return; }
+    if (a === 'fdelok') {
+      run('apiShinseiFileDel', [state.token, S.confirm.fid], function () { S.confirm = null; load(false); },
+        function (m) { S.confirm = null; renderDialog(); setMsg('shFileMsg', m); });
+      return;
+    }
+    if (a === 'fadd') { addDlgFiles(r, b); return; }
     if (a === 'close') closeDlg();
     if (a === 'cancel') { S.confirm = null; renderDialog(); }
     if (a === 'askundo') { S.confirm = { key: 'undo' }; renderDialog(); }
@@ -2026,6 +2086,189 @@
       openForm(r.typeId, JSON.parse(JSON.stringify(r.fields)), r.no);
     }
   });
+
+  // ---- 申請に付けるファイル（2026-12-16）----
+  function fmtSize(n) { return n >= 1048576 ? (n / 1048576).toFixed(1) + 'MB' : Math.max(1, Math.round(n / 1024)) + 'KB'; }
+  var FILE_MAX = 5 * 1024 * 1024;
+  var FILE_ACCEPT = '.pdf,.xlsx,.xls,.xlsm,.csv,.docx,.doc,.pptx,.ppt,.txt,.png,.jpg,.jpeg,.gif,.heic,.zip';
+  var FILE_HINT = '1つ 5MB まで・10件まで（PDF・エクセル・ワード・パワーポイント・画像など）。患者様・利用者様のお名前が入った資料は付けないでください。';
+  /** 送る前の確かめ。だめなら理由の文、よければ '' */
+  function checkFiles(list, have) {
+    var big = list.filter(function (f) { return f.size > FILE_MAX; });
+    if (big.length) return big.map(function (f) { return f.name; }).join('、') + ' は 5MB をこえているので付けられません';
+    if (have + list.length > 10) return '1つの申請に付けられるファイルは 10件までです（あと ' + Math.max(0, 10 - have) + '件）';
+    return '';
+  }
+  /** 1つずつ送る。done(err) の err は失敗したときの文 */
+  function uploadFiles(no, list, done) {
+    var i = 0;
+    (function next() {
+      if (i >= list.length) { done(''); return; }
+      var f = list[i++], rd = new FileReader();
+      rd.onload = function () {
+        var b64 = String(rd.result).replace(/^data:[^,]*,/, '');
+        google.script.run
+          .withSuccessHandler(function (res) { if (res && res.ok) next(); else done(f.name + '：' + ((res && res.message) || '付けられませんでした')); })
+          .withFailureHandler(function () { done(f.name + ' を送れませんでした（電波を確かめてください）'); })
+          .apiShinseiFileAdd(state.token, no, f.name, f.type || '', b64);
+      };
+      rd.onerror = function () { done(f.name + ' を読み込めませんでした'); };
+      rd.readAsDataURL(f);
+    })();
+  }
+  /** 入力の画面のファイル欄（選んだファイルは提出のあとに送る） */
+  function formFilesHTML() {
+    return '<div class="sh-fsec" id="shFormFiles">' + formFilesInner() + '</div>';
+  }
+  function formFilesInner() {
+    var F = S.form;
+    return '<h3>資料（ファイル）<span class="hint" style="font-weight:normal">　任意</span></h3><p class="hint" style="margin:4px 0 0">' + esc(FILE_HINT) + '</p>' +
+      (F.resubmitOf ? '<p class="hint" style="margin:4px 0 0">前の申請に付けたファイルは、そのまま引き継ぎます。</p>' : '') +
+      (F.files.length ? '<ul class="sh-files">' + F.files.map(function (f, i) {
+        return '<li><span class="sh-fname">' + esc(f.name) + '</span><span class="sh-fmeta">' + fmtSize(f.size) + '</span><button type="button" class="small" data-act="fdrop" data-i="' + i + '">外す</button></li>';
+      }).join('') + '</ul>' : '') +
+      '<div class="sh-fadd"><input type="file" id="shFile" multiple accept="' + FILE_ACCEPT + '" aria-label="付けるファイルを選ぶ"></div><div class="msg" id="shFileMsg"></div>';
+  }
+  function refreshFormFiles() { var el = $('shFormFiles'); if (el) el.innerHTML = formFilesInner(); }
+  /** 申請の詳細のファイル欄 */
+  function dlgFilesHTML(r) {
+    var files = r.files || [];
+    if (!files.length && !r.canFile) return '';
+    var c = S.confirm;
+    return '<div class="sh-fsec"><h3>資料（ファイル）</h3>' +
+      (r.fileExpire && files.length ? '<p class="sh-fwarn">⚠️ この申請は判定が済んだので、ファイルは <b>' + esc(r.fileExpire.replace(/-/g, '/')) + '</b> に自動で消えます。大事なものはダウンロードしておいてください（申請の内容は残ります）。</p>' : '') +
+      (files.length ? '<ul class="sh-files">' + files.map(function (f) {
+        var del = c && c.key === 'fdel' && String(c.fid) === String(f.id);
+        return '<li><button class="sh-fopen" data-act="fview" data-fid="' + f.id + '" title="その場で見る">' + esc(f.name) + '</button><span class="sh-fmeta">' + fmtSize(f.size) + '</span>' +
+          '<button class="small" data-act="fview" data-fid="' + f.id + '">見る</button><button class="small" data-act="fdl" data-fid="' + f.id + '">ダウンロード</button>' +
+          (r.canFile ? (del ? '<span>消しますか？</span><button class="small" data-act="cancel">やめる</button><button class="small primary" data-act="fdelok">消す</button>'
+            : '<button class="small" data-act="fdel" data-fid="' + f.id + '">消す</button>') : '') + '</li>';
+      }).join('') + '</ul>' : '<p class="hint" style="margin:4px 0 0">まだ付けていません。</p>') +
+      (r.canFile ? '<p class="hint" style="margin:6px 0 0">' + esc(FILE_HINT) + '</p><div class="sh-fadd"><input type="file" id="shDlgFile" multiple accept="' + FILE_ACCEPT + '" aria-label="付けるファイルを選ぶ">' +
+        '<button class="small primary" data-act="fadd">付ける</button></div>' : '') +
+      '<div class="msg" id="shFileMsg"></div></div>';
+  }
+  function addDlgFiles(r, btn) {
+    var inp = $('shDlgFile'), list = inp && inp.files ? Array.prototype.slice.call(inp.files) : [];
+    if (!list.length) { setMsg('shFileMsg', '付けるファイルを選んでください'); return; }
+    var bad = checkFiles(list, (r.files || []).length);
+    if (bad) { setMsg('shFileMsg', bad); return; }
+    btn.disabled = true;
+    setMsg('shFileMsg', '送っています…', 'info');
+    uploadFiles(r.no, list, function (err) {
+      load(false, function () { if (err) setMsg('shFileMsg', err); });
+    });
+  }
+  function downloadFile(fid, el) {
+    el.disabled = true;
+    run('apiShinseiFileGet', [state.token, fid], function (res) {
+      el.disabled = false;
+      var bin = atob(res.data), arr = new Uint8Array(bin.length);
+      for (var k = 0; k < bin.length; k++) arr[k] = bin.charCodeAt(k);
+      var url = URL.createObjectURL(new Blob([arr], { type: res.mime || 'application/octet-stream' }));
+      var a = document.createElement('a'); a.href = url; a.download = res.name; document.body.appendChild(a); a.click();
+      setTimeout(function () { URL.revokeObjectURL(url); a.remove(); }, 2000);
+    }, function (m) { el.disabled = false; if ($('shFileMsg')) setMsg('shFileMsg', m); else alertBox(m); });
+  }
+
+  // ---- プレビュー（タスクと同じ作り）。表示用の部品は、見るときだけインターネットから読み込む ----
+  var LIB = {
+    pdf: ['https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.min.js', 'pdfjsLib'],
+    pdfWorker: 'https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.worker.min.js',
+    pdfBase: 'https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/',
+    xlsx: ['https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js', 'XLSX'],
+    docx: ['https://cdn.jsdelivr.net/npm/mammoth@1.8.0/mammoth.browser.min.js', 'mammoth']
+  };
+  var libLoading = {};
+  function loadLib(key) {
+    var url = LIB[key][0], name = LIB[key][1];
+    if (window[name]) return Promise.resolve(window[name]);
+    if (!libLoading[key]) libLoading[key] = new Promise(function (ok, ng) {
+      var sc = document.createElement('script'); sc.src = url; sc.async = true;
+      sc.onload = function () { window[name] ? ok(window[name]) : ng(new Error('load')); };
+      sc.onerror = function () { delete libLoading[key]; ng(new Error('load')); };
+      document.head.appendChild(sc);
+    });
+    return libLoading[key];
+  }
+  function decodeText(bytes) {
+    try { return new TextDecoder('utf-8', { fatal: true }).decode(bytes); }
+    catch (e) { try { return new TextDecoder('shift_jis').decode(bytes); } catch (e2) { return new TextDecoder('utf-8').decode(bytes); } }
+  }
+  var PV = { fid: null };
+  function pvShow(name) { $('shPrevName').textContent = name; $('shPrevTabs').innerHTML = ''; $('shPrevBody').innerHTML = '<p class="hint">読み込んでいます…</p>'; $('shPrev').classList.add('show'); }
+  function pvMsg(t) { $('shPrevBody').innerHTML = '<p class="hint">' + esc(t) + '</p>'; }
+  function pvClose() { $('shPrev').classList.remove('show'); $('shPrevBody').innerHTML = ''; PV.fid = null; }
+  $('shPrevClose').addEventListener('click', pvClose);
+  $('shPrev').addEventListener('click', function (e) { if (e.target === this) pvClose(); });
+  $('shPrevDl').addEventListener('click', function () { if (PV.fid) downloadFile(PV.fid, this); });
+  document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && $('shPrev').classList.contains('show')) { e.stopPropagation(); pvClose(); } }, true);
+  /** 書かれた HTML は、スクリプトの動かない枠（sandbox）の中で見せる */
+  function pvFrame(html) {
+    var fr = document.createElement('iframe');
+    fr.setAttribute('sandbox', '');
+    fr.setAttribute('title', 'ファイルの中身');
+    fr.srcdoc = '<!DOCTYPE html><meta charset="utf-8"><style>body{font-family:system-ui,"Hiragino Sans","Yu Gothic",sans-serif;font-size:14px;margin:12px;color:#222}' +
+      'table{border-collapse:collapse}td,th{border:1px solid #ccc;padding:3px 6px;vertical-align:top;white-space:pre-wrap}img{max-width:100%}</style>' + html;
+    $('shPrevBody').innerHTML = ''; $('shPrevBody').appendChild(fr);
+  }
+  function previewFile(r, fid) {
+    var f = (r.files || []).filter(function (x) { return String(x.id) === String(fid); })[0];
+    if (!f) return;
+    PV.fid = f.id;
+    pvShow(f.name);
+    var ext = ((/\.([a-z0-9]+)$/i.exec(f.name) || [])[1] || '').toLowerCase();
+    if (['ppt', 'pptx', 'zip', 'doc', 'heic'].indexOf(ext) >= 0) {
+      pvMsg('このファイル（.' + ext + '）は、ここでは見られません。「ダウンロード」して開いてください。'); return;
+    }
+    google.script.run.withSuccessHandler(function (res) {
+      if (PV.fid !== f.id) return;
+      if (!res || !res.ok) { pvMsg((res && res.message) || '読み込めませんでした'); return; }
+      var bin = atob(res.data), bytes = new Uint8Array(bin.length);
+      for (var k = 0; k < bin.length; k++) bytes[k] = bin.charCodeAt(k);
+      var fail = function () { if (PV.fid === f.id) pvMsg('表示の部品を読み込めませんでした（インターネットにつながっているか確かめてください）。「ダウンロード」して開くこともできます。'); };
+      if (ext === 'pdf') {
+        loadLib('pdf').then(function (pdfjs) {
+          pdfjs.GlobalWorkerOptions.workerSrc = LIB.pdfWorker;
+          return pdfjs.getDocument({ data: bytes, isEvalSupported: false, cMapUrl: LIB.pdfBase + 'cmaps/', cMapPacked: true, standardFontDataUrl: LIB.pdfBase + 'standard_fonts/' }).promise;
+        }).then(function (doc) {
+          var body = $('shPrevBody'); body.innerHTML = '';
+          var max = Math.min(doc.numPages, 30), w = Math.min(body.clientWidth || 800, 1000), ratio = window.devicePixelRatio || 1;
+          if (doc.numPages > max) body.insertAdjacentHTML('beforeend', '<p class="hint">はじめの ' + max + 'ページだけ見せています（全部で ' + doc.numPages + 'ページ）。続きは「ダウンロード」で。</p>');
+          var pn = 1;
+          (function page() {
+            if (pn > max || PV.fid !== f.id) return;
+            doc.getPage(pn++).then(function (pg) {
+              var vp0 = pg.getViewport({ scale: 1 }), vp = pg.getViewport({ scale: (w / vp0.width) * ratio });
+              var cv = document.createElement('canvas'); cv.width = vp.width; cv.height = vp.height; cv.setAttribute('aria-label', (pn - 1) + 'ページ');
+              body.appendChild(cv);
+              return pg.render({ canvasContext: cv.getContext('2d'), viewport: vp }).promise;
+            }).then(page, page);
+          })();
+        }).catch(function (e) { if (String(e).indexOf('load') >= 0) fail(); else pvMsg('この PDF は表示できませんでした。「ダウンロード」して開いてください。'); });
+      } else if (['png', 'jpg', 'jpeg', 'gif'].indexOf(ext) >= 0) {
+        var url = URL.createObjectURL(new Blob([bytes], { type: res.mime || 'image/' + (ext === 'jpg' ? 'jpeg' : ext) }));
+        $('shPrevBody').innerHTML = '<img alt="' + esc(f.name) + '" src="' + url + '">';
+      } else if (['xlsx', 'xls', 'xlsm', 'csv'].indexOf(ext) >= 0) {
+        loadLib('xlsx').then(function (X) {
+          var wb = ext === 'csv' ? X.read(decodeText(bytes), { type: 'string', raw: true }) : X.read(bytes, { type: 'array' });
+          var show = function (i) {
+            Array.prototype.forEach.call($('shPrevTabs').children, function (b, j) { b.classList.toggle('on', j === i); });
+            pvFrame(X.utils.sheet_to_html(wb.Sheets[wb.SheetNames[i]], { header: '', footer: '' }));
+          };
+          $('shPrevTabs').innerHTML = wb.SheetNames.length > 1 ? wb.SheetNames.map(function (n, i) { return '<button class="small" data-sheet="' + i + '">' + esc(n) + '</button>'; }).join('') : '';
+          $('shPrevTabs').onclick = function (e) { var b = e.target.closest('[data-sheet]'); if (b) show(+b.getAttribute('data-sheet')); };
+          show(0);
+        }).catch(function (e) { if (String(e).indexOf('load') >= 0) fail(); else pvMsg('このファイルは表示できませんでした。「ダウンロード」して開いてください。'); });
+      } else if (ext === 'docx') {
+        loadLib('docx').then(function (M) { return M.convertToHtml({ arrayBuffer: bytes.buffer }); })
+          .then(function (x) { pvFrame(x.value || '<p>（中身がありません）</p>'); })
+          .catch(function (e) { if (String(e).indexOf('load') >= 0) fail(); else pvMsg('このファイルは表示できませんでした。「ダウンロード」して開いてください。'); });
+      } else if (ext === 'txt') {
+        $('shPrevBody').innerHTML = '<pre>' + esc(decodeText(bytes)) + '</pre>';
+      } else pvMsg('このファイルは、ここでは見られません。「ダウンロード」して開いてください。');
+    }).withFailureHandler(function () { pvMsg('読み込めませんでした（電波を確かめてください）'); }).apiShinseiFileGet(state.token, fid);
+  }
 
   // ---- CSV ----
   $('shCsv').addEventListener('click', function () {
@@ -2160,7 +2403,8 @@
         '<div><label for="shEdTLabel">名前</label><input type="text" id="shEdTLabel" data-t="label" maxlength="30" value="' + esc(t.label) + '"></div>' +
         '<div><label for="shEdTCh">一覧に出す一文字</label><input type="text" id="shEdTCh" data-t="ch" maxlength="1" value="' + esc(t.ch) + '"></div></div>' +
         '<label for="shEdTDesc">説明（選ぶ画面に出る一言）</label><input type="text" id="shEdTDesc" data-t="desc" maxlength="80" value="' + esc(t.desc || '') + '">' +
-        '<div class="sh-checks"><label><input type="checkbox" data-t="show"' + (t.show ? ' checked' : '') + '> 職員の画面に表示する</label></div>' +
+        '<div class="sh-checks"><label><input type="checkbox" data-t="show"' + (t.show ? ' checked' : '') + '> 職員の画面に表示する</label>' +
+          '<label><input type="checkbox" data-t="files"' + (t.files ? ' checked' : '') + '> ファイル（資料）を付けられる</label></div>' +
       '</div>' +
       '<h3>表示する人</h3><div class="sh-box">' +
         '<div class="sh-checks"><label><input type="radio" name="shAud" data-aud="all"' + (catsMode ? '' : ' checked') + '> 全員</label>' +
