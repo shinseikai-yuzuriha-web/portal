@@ -1323,7 +1323,7 @@
   .sh-err { color: var(--danger); font-size: 12px; margin: 2px 0 0; }
   /* 選択（ボタン）・複数選択・説明（2026-11-19） */
   .sh-form .sh-radios { display: flex; flex-wrap: wrap; gap: 6px 18px; padding: 8px 0 2px; }
-  .sh-form .sh-radios label { display: inline-flex; align-items: center; gap: 6px; margin: 0; font-weight: normal; cursor: pointer; }
+  .sh-form .sh-radios label { display: inline-flex; align-items: center; gap: 6px; margin: 0; font-weight: normal; cursor: pointer; text-transform: none; }
   .sh-form .sh-radios input { width: 18px; height: 18px; margin: 0; accent-color: var(--primary); flex: none; }
   .sh-bad .sh-radios { outline: 1px solid var(--danger); outline-offset: 2px; border-radius: 4px; }
   .sh-help { color: var(--muted); font-size: 12px; margin: 4px 0 0; white-space: pre-line; }
@@ -1423,6 +1423,39 @@
     .sh-rows dt { border-bottom: 0; padding-bottom: 0; }
     .sh-rows dd { padding-top: 2px; }
   }
+  /* 物品の一覧・コメント・取り下げ（2026-12-17） */
+  .sh-st.withdrawn { background: #f1f1ef; color: #6b6b66; }
+  .sh-stamp.withdrawn { border-color: #8a8a84; color: #6b6b66; }
+  .sh-items { display: flex; flex-direction: column; gap: 8px; }
+  .sh-irow { display: grid; grid-template-columns: minmax(0, 1fr) 8em 5em 7em auto; gap: 6px; align-items: center; padding: 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); }
+  .sh-irow .sh-iurl { grid-column: 1 / -1; font-size: 13px; }
+  .sh-irow input { min-width: 0; }
+  .sh-isub { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .sh-ihead { background: none; border: 0; padding: 0 8px; font-size: 12px; color: var(--muted); }
+  .sh-itot { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .sh-itot b { margin-left: auto; font-size: 16px; font-variant-numeric: tabular-nums; }
+  .sh-itable { width: 100%; border-collapse: collapse; font-size: 14px; table-layout: fixed; white-space: normal; }
+  .sh-itable col.c-p, .sh-itable col.c-s { width: 6.5em; }
+  .sh-itable col.c-q { width: 3.2em; }
+  .sh-itable th, .sh-itable td { border-bottom: 1px solid var(--line); padding: 6px 4px; text-align: left; vertical-align: top; overflow-wrap: anywhere; white-space: normal; }
+  .sh-itable th { font-size: 12px; color: var(--muted); font-weight: normal; }
+  .sh-itable .num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .sh-itable td:first-child { white-space: normal; }
+  .sh-itable tfoot td { font-weight: bold; border-bottom: 0; }
+  .sh-cmts { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
+  .sh-cmt { max-width: 88%; padding: 8px 10px; border-radius: 10px; background: var(--bg); border: 1px solid var(--line); }
+  .sh-cmt.app { align-self: flex-start; }
+  .sh-cmt.apr { align-self: flex-end; background: #eef4f1; }
+  .sh-cmt .who { font-size: 12px; color: var(--muted); }
+  .sh-cmt p { margin: 2px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .sh-vlist { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0; }
+  .sh-vlist span { display: inline-flex; align-items: center; gap: 4px; background: var(--bg); border: 1px solid var(--line); border-radius: 14px; padding: 2px 4px 2px 10px; font-size: 13px; }
+  @media (max-width: 640px) {
+    .sh-irow { grid-template-columns: minmax(0, 1fr) 6.5em 4em; }
+    .sh-irow .sh-isub { grid-column: 1 / 3; text-align: left; font-size: 13px; color: var(--muted); }
+    .sh-ihead { display: none; }
+    .sh-cmt { max-width: 100%; }
+  }
   /* 申請に付けるファイル（2026-12-16） */
   .sh-files { list-style: none; margin: 6px 0 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
   .sh-files li { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; background: var(--bg); border-radius: 8px; padding: 6px 10px; }
@@ -1481,7 +1514,7 @@
       <div class="sh-tools">
         <select id="shFltType" aria-label="種類"></select>
         <select id="shFltStatus" aria-label="状況">
-          <option value="">すべての状況</option><option>承認待ち</option><option>承認</option><option>差し戻し</option><option>却下</option>
+          <option value="">すべての状況</option><option>承認待ち</option><option>承認</option><option>差し戻し</option><option>却下</option><option>取り下げ</option>
         </select>
         <input type="search" id="shFltQ" placeholder="氏名・部署・申請番号" aria-label="キーワード">
         <button class="small" id="shCsv">CSV出力</button>
@@ -1523,10 +1556,10 @@
 
 <script>
 (function () {
-  var STATUS_CLASS = { '承認待ち': 'pending', '承認': 'approved', '差し戻し': 'returned', '却下': 'rejected' };
-  var STAMP = { '承認': '承認', '差し戻し': '差戻', '却下': '却下' };
+  var STATUS_CLASS = { '承認待ち': 'pending', '承認': 'approved', '差し戻し': 'returned', '却下': 'rejected', '取り下げ': 'withdrawn' };
+  var STAMP = { '承認': '承認', '差し戻し': '差戻', '却下': '却下', '取り下げ': '取下' };
   var KINDS = { text: '短い文', textarea: '長い文', select: '選択（一覧から）', radio: '選択（ボタン）', checks: '複数選択',
-    date: '日付', time: '時刻', number: '数字', head: '見出し' };
+    date: '日付', time: '時刻', number: '数字', head: '見出し', items: '物品の一覧（品名・単価・数量）' };
   var CHOICE = { select: 1, radio: 1, checks: 1 };
   var FIXED = { dept: 1, job: 1 };
   var WD = '日月火水木金土';
@@ -1687,7 +1720,78 @@
     if (f.type === 'date') return fmtDate(v);
     if (f.type === 'number') return Number(v).toLocaleString('ja-JP') + (yen(f) ? ' 円' : '');
     if (f.type === 'checks') return String(v).split('\n').join('、');
+    if (f.type === 'items') {
+      var it = parseItems(v);
+      return it.map(function (x) { return x.n + ' ' + yenStr(x.p) + '×' + x.q; }).join('、') + '（合計 ' + yenStr(itemsTotal(it)) + '）';
+    }
     return v;
+  }
+  // ---- 物品の一覧（2026-12-17）：値は [{"n":品名,"p":単価,"q":数量,"u":URL}] の JSON の文字 ----
+  function parseItems(v) {
+    if (!v) return [];
+    try { var a = JSON.parse(v); return Array.isArray(a) ? a : []; } catch (e) { return []; }
+  }
+  function itemsTotal(a) { return a.reduce(function (s, x) { return s + (+x.p || 0) * (+x.q || 0); }, 0); }
+  function yenStr(n) { return Number(n || 0).toLocaleString('ja-JP') + '円'; }
+  function safeUrl(u) { return /^https?:\/\//i.test(u || '') ? u : ''; }
+  /** 詳細に出す表 */
+  function itemsTableHTML(v) {
+    var a = parseItems(v);
+    if (!a.length) return '—';
+    return '<table class="sh-itable"><colgroup><col><col class="c-p"><col class="c-q"><col class="c-s"></colgroup><thead><tr><th>品名</th><th class="num">単価</th><th class="num">数量</th><th class="num">小計</th></tr></thead><tbody>' +
+      a.map(function (x) {
+        var u = safeUrl(x.u);
+        return '<tr><td>' + esc(x.n) + (u ? '<br><a href="' + esc(u) + '" target="_blank" rel="noopener noreferrer">商品のページ</a>' : '') + '</td><td class="num">' + yenStr(x.p) +
+          '</td><td class="num">' + esc(String(x.q)) + '</td><td class="num">' + yenStr((+x.p || 0) * (+x.q || 0)) + '</td></tr>';
+      }).join('') + '</tbody><tfoot><tr><td colspan="3">合計（' + a.length + '品）</td><td class="num">' + yenStr(itemsTotal(a)) + '</td></tr></tfoot></table>';
+  }
+  /** 入力の1行 */
+  function itemRowHTML(x, i) {
+    x = x || { n: '', p: '', q: 1, u: '' };
+    var sub = (/^\d+$/.test(String(x.p)) && /^\d+$/.test(String(x.q))) ? yenStr(x.p * x.q) : '';
+    return '<div class="sh-irow" data-irow>' +
+      '<input type="text" data-c="n" maxlength="200" placeholder="品名" aria-label="品名" value="' + esc(x.n) + '">' +
+      '<input type="text" data-c="p" inputmode="numeric" placeholder="単価" aria-label="単価（円・税込）" value="' + esc(String(x.p)) + '">' +
+      '<input type="text" data-c="q" inputmode="numeric" placeholder="数量" aria-label="数量" value="' + esc(String(x.q)) + '">' +
+      '<span class="sh-isub" aria-label="小計">' + sub + '</span>' +
+      '<button type="button" class="small" data-act="irowdel" aria-label="この行を消す">消す</button>' +
+      '<input type="text" inputmode="url" class="sh-iurl" data-c="u" maxlength="500" placeholder="商品ページの URL（任意）　https://…" aria-label="商品ページの URL" value="' + esc(x.u || '') + '">' +
+      '</div>';
+  }
+  function itemsFieldHTML(f, v) {
+    var a = parseItems(v);
+    if (!a.length) a = [null];
+    return '<div class="sh-wide" data-f="' + esc(f.k) + '"><label>' + esc(f.label) + (f.req ? '<span class="sh-req">必須</span>' : '') + '</label>' +
+      '<div class="sh-items" id="sh-f-' + esc(f.k) + '" data-items="' + esc(f.k) + '">' +
+      '<div class="sh-irow sh-ihead" aria-hidden="true"><span>品名</span><span>単価（円・税込）</span><span>数量</span><span style="text-align:right">小計</span><span></span></div>' +
+      a.map(itemRowHTML).join('') + '</div>' +
+      '<div class="sh-itot" style="margin-top:8px"><button type="button" class="small" data-act="irowadd" data-k="' + esc(f.k) + '">＋ 行を足す</button>' +
+      '<b data-itotal="' + esc(f.k) + '">合計 0円</b></div>' +
+      (f.note ? '<p class="sh-help">' + esc(f.note) + '</p>' : '') + '<p class="sh-err hidden"></p></div>';
+  }
+  /** 入力の表から読み取る（空の行は捨てる） */
+  function readItems(box) {
+    var out = [];
+    Array.prototype.forEach.call(box.querySelectorAll('[data-irow]'), function (row) {
+      var g = function (c) { return row.querySelector('[data-c="' + c + '"]').value.trim(); };
+      var x = { n: g('n'), p: g('p').replace(/[,，円\s]/g, ''), q: g('q').replace(/[,，\s]/g, ''), u: g('u') };
+      if (!x.n && !x.p && !x.u && (!x.q || x.q === '1')) return;
+      out.push(x);
+    });
+    return out;
+  }
+  function updItems() {
+    Array.prototype.forEach.call(document.querySelectorAll('#shTheForm [data-items]'), function (box) {
+      var sum = 0;
+      Array.prototype.forEach.call(box.querySelectorAll('[data-irow]'), function (row) {
+        var p = row.querySelector('[data-c="p"]').value.replace(/[,，円\s]/g, ''), q = row.querySelector('[data-c="q"]').value.replace(/[,，\s]/g, '');
+        var ok = /^\d{1,8}$/.test(p) && /^\d{1,4}$/.test(q);
+        row.querySelector('.sh-isub').textContent = ok ? yenStr(p * q) : '';
+        if (ok) sum += p * q;
+      });
+      var t = document.querySelector('#shTheForm [data-itotal="' + box.getAttribute('data-items') + '"]');
+      if (t) t.textContent = '合計 ' + yenStr(sum);
+    });
   }
   /** 数字の項目は、項目名に「円」があるときだけ円で表示（年齢・点数などは円を付けない） */
   function yen(f) { return /円/.test(f.label || ''); }
@@ -1700,7 +1804,7 @@
       var v = vals[f.k];
       if ((v === '' || v == null) && !f.req && !FIXED[f.k]) return;
       if (head) { h += '<dt class="sh-rh">' + esc(head.label) + '</dt>'; head = null; }
-      h += '<dt>' + esc(f.label) + '</dt><dd>' + esc(showVal(f, v)) + '</dd>';
+      h += '<dt>' + esc(f.label) + '</dt><dd>' + (f.type === 'items' && v ? itemsTableHTML(v) : esc(showVal(f, v))) + '</dd>';
     });
     if (range) { var n = dayCount(vals[range[0]], vals[range[1]]); if (n) h += '<dt>日数</dt><dd>' + n + '日間</dd>'; }
     return h;
@@ -1745,6 +1849,7 @@
     v = v == null ? '' : v;
     var help = f.note ? '<p class="sh-help">' + esc(f.note) + '</p>' : '';
     if (f.type === 'head') return '<div class="sh-sect">' + esc(f.label) + help + '</div>';
+    if (f.type === 'items') return itemsFieldHTML(f, v);
     if (f.type === 'radio' || f.type === 'checks') {
       var chosen = f.type === 'checks' ? String(v).split('\n') : [v];
       ctl = '<div class="sh-radios" id="' + id + '" role="' + (f.type === 'radio' ? 'radiogroup' : 'group') + '" aria-label="' + esc(f.label) + '">' +
@@ -1814,7 +1919,7 @@
         (t.range ? '<div class="sh-wide sh-calc" id="shCalc"></div>' : '') + '</div>' + (t.files ? formFilesHTML() : '') +
         '<div class="sh-actions"><button type="button" data-act="back" class="sh-left">← 一覧に戻る</button><button type="button" data-act="clear">入力をクリア</button><button type="submit" class="primary">確認へ進む</button></div>' +
         '<p class="hint" style="text-align:right;margin:6px 0 0">一覧に戻っても、入力した内容はこの画面を閉じるまで残ります。</p></form>';
-      updateCalc();
+      updateCalc(); updItems();
     } else if (F.step === 'review') {
       box.innerHTML = head + '<p class="hint">内容を確認して提出してください。提出後は直せません（差し戻されたときは再申請できます）。</p>' +
         '<dl class="sh-rows"><dt>申請者</dt><dd>' + esc(S.cfg.myName) + '</dd>' + rowsHTML(formDefs(), F.values, t.range) +
@@ -1837,6 +1942,9 @@
       if (f.type === 'radio' || f.type === 'checks') {
         // 複数選択は1行に1つ（サーバーも同じ形で受け取る）
         v[f.k] = el ? Array.prototype.map.call(el.querySelectorAll('input:checked'), function (x) { return x.value; }).join('\n') : '';
+      } else if (f.type === 'items') {
+        var it = el ? readItems(el) : [];
+        v[f.k] = it.length ? JSON.stringify(it) : '';
       } else v[f.k] = el ? el.value.trim() : '';
     });
     return v;
@@ -1863,11 +1971,24 @@
     var defs = formDefs();
     defs.forEach(function (f) {
       if (f.type === 'head') return;
-      var choose = CHOICE[f.type] ? '選択してください' : '入力してください';
+      var choose = CHOICE[f.type] ? '選択してください' : f.type === 'items' ? '1品以上入力してください' : '入力してください';
       if (f.req && !v[f.k]) bad(f.k, choose);
       else if (!v[f.k] && condMet(f, v)) bad(f.k, condLabel(f, defs) + 'のときは' + (CHOICE[f.type] ? '選んでください' : '入力してください'));
       if (f.type === 'number' && v[f.k] && !/^\d{1,9}$/.test(v[f.k])) bad(f.k, '0以上の整数で入力してください');
       if (f.type === 'time' && v[f.k] && !/^\d{1,2}:\d{2}(:\d{2})?$/.test(v[f.k])) bad(f.k, '時刻を入れてください（例：13:30）');
+      if (f.type === 'items' && v[f.k]) {
+        var it = parseItems(v[f.k]), msg = '';
+        it.forEach(function (x, n) {
+          if (msg) return;
+          var at = (n + 1) + '行目：';
+          if (!x.n) msg = at + '品名を入れてください';
+          else if (!/^\d{1,8}$/.test(x.p)) msg = at + '単価を数字で入れてください（円・税込）';
+          else if (!/^\d{1,4}$/.test(x.q) || +x.q < 1) msg = at + '数量を1以上の数字で入れてください';
+          else if (x.u && !safeUrl(x.u)) msg = at + 'URL は https:// で始まるものを入れてください';
+        });
+        if (!msg && it.length > 30) msg = '物品は30行までです';
+        if (msg) bad(f.k, msg);
+      }
     });
     if (t.range && v[t.range[0]] && v[t.range[1]] && v[t.range[1]] < v[t.range[0]]) bad(t.range[1], '開始の日付と同じか後の日付にしてください');
     if (first) { first.scrollIntoView({ block: 'center' }); var c = first.querySelector('input,select,textarea'); if (c) c.focus(); }
@@ -1901,7 +2022,7 @@
     S.form.step = 'review'; renderForm(); window.scrollTo(0, 0);
   });
   $('shForm').addEventListener('input', function (e) {
-    updateCalc();
+    updateCalc(); updItems();
     if (S.form && S.form.step === 'edit') S.drafts[S.form.type] = readForm();
     var f = e.target.closest('[data-f]');
     if (f && f.classList.contains('sh-bad')) { f.classList.remove('sh-bad'); f.querySelector('.sh-err').classList.add('hidden'); }
@@ -1916,6 +2037,21 @@
     if (a === 'edit') { S.form.step = 'edit'; renderForm(); }
     if (a === 'submit') submitForm();
     if (a === 'mine') { closeForm(); load(false, function () { openTab('mine'); }); }
+    if (a === 'irowadd') {
+      var box = $('sh-f-' + b.getAttribute('data-k'));
+      if (box.querySelectorAll('[data-irow]').length >= 30) return;
+      box.insertAdjacentHTML('beforeend', itemRowHTML(null));
+      var rows = box.querySelectorAll('[data-irow]'); rows[rows.length - 1].querySelector('input').focus();
+      return;
+    }
+    if (a === 'irowdel') {
+      var row = b.closest('[data-irow]'), bx = row.parentNode;
+      if (bx.querySelectorAll('[data-irow]').length > 1) row.remove();
+      else Array.prototype.forEach.call(row.querySelectorAll('input'), function (x) { x.value = x.getAttribute('data-c') === 'q' ? '1' : ''; });
+      updItems();
+      if (S.form && S.form.step === 'edit') S.drafts[S.form.type] = readForm();
+      return;
+    }
     if (a === 'fdrop') { S.form.files.splice(+b.getAttribute('data-i'), 1); S.fdrafts[S.form.type] = S.form.files.slice(); refreshFormFiles(); }
   });
   // 申請の入力で選んだファイル（提出のあとに送る）
@@ -1933,9 +2069,18 @@
   // ---- 一覧 ----
   function summary(r) {
     var parts = [];
+    // 物品の一覧がある様式は「最初の短い文／品名 他n品 合計」
+    var itf = (r.defs || []).filter(function (f) { return f.type === 'items' && r.fields[f.k]; })[0];
+    if (itf) {
+      var it = parseItems(r.fields[itf.k]), tf = (r.defs || []).filter(function (f) { return f.type === 'text' && !FIXED[f.k] && r.fields[f.k]; })[0];
+      if (tf) parts.push(r.fields[tf.k]);
+      if (it.length) parts.push(it[0].n + (it.length > 1 ? ' 他' + (it.length - 1) + '品' : '') + ' 合計' + yenStr(itemsTotal(it)));
+      return parts.join('／');
+    }
     (r.defs || []).forEach(function (f) {
       if (parts.length >= 2 || FIXED[f.k] || f.type === 'textarea') return;
       var v = r.fields[f.k];
+      if (v && f.type === 'items') { var it = parseItems(v); if (it.length) parts.push(it[0].n + (it.length > 1 ? ' 他' + (it.length - 1) + '品' : '') + ' 合計' + yenStr(itemsTotal(it))); return; }
       if (v) parts.push(showVal(f, v).replace(' 円', '円'));
     });
     return parts.join('／');
@@ -1999,11 +2144,12 @@
     var r = findRec(S.open);
     if (!r) { closeDlg(); return; }
     var cmt = $('shComment') ? $('shComment').value : '';
+    var cmtNew = $('shCmtNew') ? $('shCmtNew').value : '', wdWhy = $('shWdReason') ? $('shWdReason').value : '';
     var dec = r.status === '承認待ち'
       ? '<div class="sh-decision"><p><span class="sh-st pending">承認待ち</span>　<span class="hint">' + esc(r.waitingFor || '承認する人') + 'の確認を待っています</span></p></div>'
       : '<div class="sh-decision"><div class="sh-stamp ' + STATUS_CLASS[r.status] + '"><b>' + esc(STAMP[r.status] || '') + '</b><small>' + esc(r.decidedAt.slice(0, 10)) +
         '</small><i>' + esc(r.deciderName) + '</i></div><div><p><span class="sh-st ' + STATUS_CLASS[r.status] + '">' + esc(r.status) + '</span></p>' +
-        '<p class="hint" style="margin-top:4px">' + esc(r.decidedAt) + '　' + (r.status === '承認' ? '最後の承認' : '判定') + '：' + esc(r.deciderName) + '</p>' +
+        '<p class="hint" style="margin-top:4px">' + esc(r.decidedAt) + '　' + (r.status === '承認' ? '最後の承認' : r.status === '取り下げ' ? '取り下げ' : '判定') + '：' + esc(r.deciderName) + '</p>' +
         (r.comment && r.status !== '承認' ? '<p style="margin-top:6px;white-space:pre-wrap">' + esc(r.comment) + '</p>' : '') + '</div></div>';
     dec += flowHTML(r);
     var judge = '', self = r.applicantId.toLowerCase() === S.cfg.myId.toLowerCase();
@@ -2012,7 +2158,7 @@
       judge = '<div class="sh-judge"><p class="hint" style="margin:0 0 6px">' + esc(r.waitingFor) + 'として判定します。承認すると次の段へ進み、最後の段の承認で完了します。</p>' +
         '<label for="shComment" style="color:var(--text);font-weight:bold">コメント（差し戻し・却下は必須）</label>' +
         '<textarea id="shComment" placeholder="例：日付を確認のうえ再申請してください">' + esc(cmt) + '</textarea>' +
-        (c && c.key !== 'undo' && c.key !== 'fdel' ? '<p>「' + esc(c.label) + '」で確定します。よろしいですか？</p><div class="row"><button data-act="cancel">やめる</button><button class="' +
+        (c && ['undo', 'fdel', 'wd'].indexOf(c.key) < 0 ? '<p>「' + esc(c.label) + '」で確定します。よろしいですか？</p><div class="row"><button data-act="cancel">やめる</button><button class="' +
           (c.key === 'approved' ? 'sh-ok' : 'primary') + '" data-act="do"' + (S.busy ? ' disabled' : '') + '>' + (S.busy ? '保存中…' : esc(c.label) + 'する') + '</button></div>'
            : '<div class="row" style="margin-top:8px"><button data-j="rejected">却下</button><button data-j="returned">差し戻し</button><button class="sh-ok" data-j="approved">承認する</button></div>') +
         '<div class="msg" id="shJudgeMsg"></div></div>';
@@ -2027,11 +2173,34 @@
     if (self && r.status === '差し戻し') {
       judge += '<div class="sh-judge"><button class="primary full" data-act="resubmit">内容を直して再申請</button></div>';
     }
+    if (r.canWithdraw) {
+      judge += '<div class="sh-judge">' + (S.confirm && S.confirm.key === 'wd'
+        ? '<p style="margin:0 0 6px"><b>この申請を取り下げます。</b>取り下げると、もとに戻せません（出し直すときは新しく申請してください）。</p>' +
+          '<label for="shWdReason">取り下げる理由（任意）</label><textarea id="shWdReason" maxlength="1000" placeholder="例：ほかの注文とまとめてもらうため">' + esc(wdWhy) + '</textarea>' +
+          '<div class="row" style="margin-top:8px"><button data-act="cancel">やめる</button><button class="primary" data-act="wdok">取り下げる</button></div>'
+        : '<div class="row"><button data-act="wd">この申請を取り下げる</button></div>') + '<div class="msg" id="shWdMsg"></div></div>';
+    }
+    if (r.viewOnly) judge = '<p class="hint" style="margin-top:12px">この申請は「見るだけ」で見ています（様式の設定で、見るだけの人に入っています）。判定やコメントはできません。</p>' + judge;
     $('shDialogBody').innerHTML = '<div class="row"><span class="sh-kanji">' + esc(r.ch) + '</span><div><b style="font-size:17px">' + esc(r.typeLabel) +
       '</b><br><span class="sh-no">' + esc(r.no) + '</span></div><span class="spacer"></span><button class="small" data-act="close">閉じる</button></div>' +
       dec + (r.changed ? '<p class="sh-note">判定のあとに申請内容がシート上で変更されています。内容を確認してください。</p>' : '') +
       '<dl class="sh-rows"><dt>申請者</dt><dd>' + esc(r.applicantName) + '</dd><dt>提出日時</dt><dd>' + esc(r.submittedAt) + '</dd>' +
-      (r.resubmitOf ? '<dt>再申請元</dt><dd class="sh-no">' + esc(r.resubmitOf) + '</dd>' : '') + rowsHTML(r.defs, r.fields, r.range) + '</dl>' + dlgFilesHTML(r) + judge;
+      (r.resubmitOf ? '<dt>再申請元</dt><dd class="sh-no">' + esc(r.resubmitOf) + '</dd>' : '') + rowsHTML(r.defs, r.fields, r.range) + '</dl>' + dlgFilesHTML(r) + commentsHTML(r, cmtNew) + judge;
+  }
+  /** コメントのやりとり（2026-12-17）。判定の前の質問・返事 */
+  function commentsHTML(r, draft) {
+    var list = r.comments || [];
+    if (!list.length && !r.canComment) return '';
+    var self = r.applicantId.toLowerCase() === S.cfg.myId.toLowerCase();
+    return '<div class="sh-fsec"><h3>コメントのやりとり</h3>' +
+      (list.length ? '<div class="sh-cmts">' + list.map(function (c) {
+        return '<div class="sh-cmt ' + (c.applicant ? 'app' : 'apr') + '"><span class="who">' + esc(c.name) + (c.applicant ? '（申請した人）' : '') + '　' + esc(c.at) + '</span><p>' + esc(c.body) + '</p></div>';
+      }).join('') + '</div>' : '') +
+      (r.canComment ? '<label for="shCmtNew" style="margin-top:8px">' + (self ? '承認する人へのコメント・返事' : '申請した人へのコメント（判定はしません）') + '</label>' +
+        '<textarea id="shCmtNew" maxlength="1000" placeholder="' + (self ? '例：送料がかかるので取り下げます' : '例：送料が入っていません。送料がかかるか教えてください') + '">' + esc(draft || '') + '</textarea>' +
+        '<div class="row" style="margin-top:6px"><span class="hint">' + (self ? '今の段の承認する人に Mattermost で知らせます' : '申請した人に Mattermost で知らせます') + '</span><span class="spacer"></span>' +
+        '<button class="small primary" data-act="cmtadd">コメントを送る</button></div>' : '') +
+      '<div class="msg" id="shCmtMsg"></div></div>';
   }
   /** 承認の流れ：各段の名前と結果 */
   function flowHTML(r) {
@@ -2061,6 +2230,21 @@
       return;
     }
     if (a === 'fadd') { addDlgFiles(r, b); return; }
+    if (a === 'cmtadd') {
+      var body = ($('shCmtNew').value || '').trim();
+      if (!body) { setMsg('shCmtMsg', 'コメントを入れてください'); $('shCmtNew').focus(); return; }
+      b.disabled = true;
+      run('apiShinseiComment', [state.token, r.no, body], function () { $('shCmtNew').value = ''; load(false); },
+        function (m) { b.disabled = false; setMsg('shCmtMsg', m); });
+      return;
+    }
+    if (a === 'wd') { S.confirm = { key: 'wd' }; renderDialog(); if ($('shWdReason')) $('shWdReason').focus(); return; }
+    if (a === 'wdok') {
+      b.disabled = true;
+      run('apiShinseiWithdraw', [state.token, r.no, ($('shWdReason').value || '').trim()], function () { S.confirm = null; load(false, function () { $('shDialog').scrollTop = 0; }); },
+        function (m) { b.disabled = false; setMsg('shWdMsg', m); });
+      return;
+    }
     if (a === 'close') closeDlg();
     if (a === 'cancel') { S.confirm = null; renderDialog(); }
     if (a === 'askundo') { S.confirm = { key: 'undo' }; renderDialog(); }
@@ -2294,7 +2478,7 @@
   function loadForms() {
     $('shEd').innerHTML = '<p class="hint">読み込み中…</p>';
     call('apiShinseiForms', [state.token], function (res) {
-      S.forms = res.forms; S.cats = res.categories || []; S.posts = (res.posts || []).slice(); S.formsDirty = false; S.editId = null;
+      S.forms = res.forms; S.cats = res.categories || []; S.posts = (res.posts || []).slice(); S.formsDirty = false; S.editId = null; S.users = res.users || [];
       renderTabs(); renderEditor();
     });
   }
@@ -2417,6 +2601,14 @@
             '<p class="hint" style="margin:8px 0 0">カテゴリは上の「管理」→「カテゴリ」で作り、「ユーザー」で職員に付けます（例：「医師」カテゴリを作って医師に付ける）。資料フォルダは設定しなくてもかまいません。理事には、ここの設定にかかわらず全部表示されます。</p>'
           : '') +
       '</div>' +
+      '<h3>見るだけの人（任意）</h3><div class="sh-box"><p class="hint" style="margin:0">この様式の申請を、判定はしないで見られる人です（例：購入申請を事務の人にも見てもらう）。コメント・判定はできません。</p>' +
+        '<div class="sh-vlist">' + ((t.viewers || []).length ? t.viewers.map(function (id, i) {
+          return '<span>' + esc(userName(id)) + '<button class="small" data-ed="vdel" data-i="' + i + '" aria-label="' + esc(userName(id)) + 'を外す">×</button></span>'; }).join('')
+          : '<span class="hint" style="border:0;background:none;padding:0">（いません）</span>') + '</div>' +
+        '<div class="row"><select id="shEdViewer" aria-label="見るだけの人を選ぶ"><option value="">人を選ぶ</option>' + (S.users || []).filter(function (u) {
+          return (t.viewers || []).map(function (x) { return x.toLowerCase(); }).indexOf(u.id.toLowerCase()) < 0; }).map(function (u) {
+          return '<option value="' + esc(u.id) + '">' + esc(u.name) + '（' + esc(u.id) + '）</option>'; }).join('') + '</select>' +
+        '<button class="small" data-ed="vadd">＋ 足す</button></div></div>' +
       '<h3>承認の流れ</h3><div class="sh-box sh-steps"><p class="hint" style="margin:0">上から順に承認します。最後の段が承認すると完了です。承認できる人がいない段（申請した本人だけ・該当者なし）と、前の段と同じ人が承認する段は自動で飛ばします。部署の管理者が理事のときは、そのあとの事務長などの段を飛ばして理事長へ進みます。この段は飛ばしたくないときは「必ず通す」にチェックを入れてください。理事はどの段でも代わりに判定できます。</p>' +
         (t.flow || []).map(function (x, i) {
           return '<div class="sh-step"><b>' + (i + 1) + '</b><select data-st="' + i + '" aria-label="' + (i + 1) + '段目">' + stepOpts(stepVal(x)) + '</select>' +
@@ -2461,6 +2653,10 @@
       '<div><label for="shEdF' + i + 'CV">次の値のとき</label><select id="shEdF' + i + 'CV" data-fi="' + i + '" data-p="reqIfV"' + (src ? '' : ' disabled') + '>' +
       (src ? (src.opts || []).filter(String).map(function (o) { return '<option' + (o === f.reqIf.v ? ' selected' : '') + '>' + esc(o) + '</option>'; }).join('') : '<option value="">—</option>') +
       '</select></div></div>';
+  }
+  function userName(id) {
+    var u = (S.users || []).filter(function (x) { return x.id.toLowerCase() === String(id).toLowerCase(); })[0];
+    return u ? u.name : id;
   }
   function catNames(ids) {
     return (ids || []).map(function (id) { var c = S.cats.filter(function (x) { return x.id === id; })[0]; return c ? c.name : id; }).join('・');
@@ -2539,6 +2735,11 @@
     if (!b || !S.forms) return;
     var a = b.getAttribute('data-ed'), i = +b.getAttribute('data-i'), types = S.forms.types, t = edType();
     switch (a) {
+      case 'vadd': {
+        var vid = $('shEdViewer').value; if (!vid) break;
+        t.viewers = (t.viewers || []).concat([vid]); dirty(); renderTypeEditor(); break;
+      }
+      case 'vdel': t.viewers.splice(i, 1); if (!t.viewers.length) delete t.viewers; dirty(); renderTypeEditor(); break;
       case 'tup': move(types, i, -1); dirty(); renderEditor(); break;
       case 'tdown': move(types, i, 1); dirty(); renderEditor(); break;
       case 'toggle': types[i].show = !types[i].show; dirty(); renderEditor(); break;
