@@ -1354,6 +1354,42 @@
   .gc-chips button { min-height: 36px; border: 1px solid var(--line); border-radius: 18px; background: var(--card); color: var(--muted); font: inherit; font-size: 14px; padding: 2px 12px; cursor: pointer; }
   .gc-chips button.on { background: var(--primary); border-color: var(--primary); color: var(--primary-text, #fff); font-weight: bold; }
   @media (max-width: 600px) { #view-gcheck { padding: 0 2px 40px; } #view-gcheck > .card { padding: 14px 12px; } }
+  /* 12-18：今日やること・輪の図・まとめ・図で順番 */
+  .gc-todo { border-radius: 14px; padding: 14px; margin-bottom: 10px; }
+  .gc-todo.go { background: #11865a; color: #fff; }
+  .gc-todo.fixc { background: #fff3d6; color: #3d2a00; }
+  .gc-todo small { display: block; font-size: 12px; opacity: .9; }
+  .gc-todo .t { display: block; font-size: 19px; font-weight: bold; line-height: 1.35; margin: 2px 0 6px; }
+  .gc-todo .m { font-size: 13px; }
+  .gc-todo .d { display: inline-block; border-radius: 12px; padding: 1px 10px; font-weight: bold; font-size: 13px; margin-right: 6px; background: rgba(255,255,255,.22); }
+  .gc-todo.fixc .d { background: #fff; color: #a86a00; }
+  .gc-todo.late .d { background: #fff; color: #b42318; }
+  .gc-todo .gc-btn { width: 100%; margin-top: 10px; }
+  .gc-todo.go .gc-btn { background: #fff; color: #11865a; border-color: #fff; }
+  .gc-todo.fixc .gc-btn { background: #a86a00; border-color: #a86a00; }
+  .gc-todo textarea { margin-top: 8px; background: #fff; color: #222; }
+  .gc-bars { display: flex; gap: 4px; margin: 4px 0 10px; }
+  .gc-bars i { flex: 1; height: 10px; border-radius: 5px; background: #e3e8e5; }
+  .k-ok { background: #11865a !important; } .k-wa { background: #d99a1a !important; } .k-ng { background: #c2273d !important; } .k-gr { background: #a9b3ad !important; }
+  .gc-dot { display: inline-block; width: 16px; height: 16px; border-radius: 50%; vertical-align: middle; }
+  .gc-ring svg, .gc-poly svg { width: 100%; height: auto; display: block; touch-action: none; user-select: none; color: var(--text); }
+  .gc-ring [data-ring] { cursor: pointer; }
+  .gc-node { cursor: grab; }
+  .gc-sum { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin-bottom: 12px; }
+  .gc-sum div { border-radius: 12px; padding: 10px 12px; background: var(--primary-light, #e6f0ec); }
+  .gc-sum b { display: block; font-size: 26px; line-height: 1.1; color: #11865a; }
+  .gc-sum span { font-size: 12px; color: var(--muted); }
+  .gc-up { color: #11865a; font-weight: bold; font-size: 12px; } .gc-down { color: #b42318; font-weight: bold; font-size: 12px; }
+  .gc-tbl { width: 100%; border-collapse: separate; border-spacing: 0 6px; font-size: 14px; }
+  .gc-tbl th { font-weight: normal; color: var(--muted); font-size: 12px; text-align: center; }
+  .gc-tbl th:first-child, .gc-tbl td:first-child { text-align: left; }
+  .gc-tbl td { text-align: center; padding: 7px 4px; background: #f1f4f2; }
+  .gc-tbl td:first-child { font-weight: bold; border-radius: 10px 0 0 10px; padding-left: 10px; }
+  .gc-tbl td:last-child { border-radius: 0 10px 10px 0; }
+  .gc-pairs { list-style: none; margin: 8px 0 0; padding: 0; }
+  .gc-pairs li { display: flex; gap: 8px; align-items: center; padding: 6px 0; border-bottom: 1px solid var(--line); font-size: 14px; }
+  .gc-pairs .n { flex: none; width: 22px; height: 22px; border-radius: 50%; background: var(--text); color: var(--card); display: grid; place-items: center; font-size: 12px; font-weight: bold; }
+  .gc-pairs .x { margin-left: auto; font-size: 12px; font-weight: bold; white-space: nowrap; }
   .gc-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: 10px; }
 </style>
 
@@ -1417,6 +1453,32 @@
   }
   function itemsOf(c) { return c.items && c.items.length ? c.items : (G.d.items || []).filter(function (i) { return i.cat === c.toCat; }); }
   function me() { return G.d.me; }
+  // 12-18 の部品
+  function dnum(s) { var m = /^(\d{4})[-\/](\d{2})[-\/](\d{2})/.exec(s || ''); return m ? Date.UTC(+m[1], m[2] - 1, +m[3]) / 864e5 : null; }
+  function daysLeft(s) { var a = dnum(s), b = dnum(G.d.today); return a == null || b == null ? null : a - b; }
+  function dayBadge(n) { return n == null ? '' : n > 0 ? 'あと' + n + '日' : n === 0 ? '今日まで' : (-n) + '日過ぎ'; }
+  function aKind(x) { if (!x || x.ans == null) return 'gr'; if (x.ans === 2 || x.fq === 2) return 'ng'; if (x.ans === 1 || x.fq === 1) return 'wa'; if (x.ans === 3 || x.fq === 3) return 'gr'; return 'ok'; }
+  function cKind(c) { if (!c.done) return 'gr'; var k = (c.answers || []).map(aKind); return k.indexOf('ng') >= 0 ? 'ng' : k.indexOf('wa') >= 0 ? 'wa' : 'ok'; }
+  function stKind(c) { var s = status(c)[0]; return s === '完了' ? 'ok' : s === '対応待ち' ? 'wa' : /期限切れ/.test(s) ? 'ng' : 'gr'; }
+  var KC = { ok: '#11865a', wa: '#d99a1a', ng: '#c2273d', gr: '#a9b3ad' };
+  function donesOf(cat) { return G.d.checks.filter(function (c) { return c.full && c.done && c.toCat === cat; }).sort(function (a, b) { return String(a.doneAt).localeCompare(String(b.doneAt)); }); }
+  // 多角形の角の位置（n 個。上から時計回り）
+  function polyPos(n, i, cx, cy, R) { var a = -Math.PI / 2 + i * 2 * Math.PI / n; return [cx + R * Math.cos(a), cy + R * Math.sin(a)]; }
+  function arrowSVG(x1, y1, x2, y2, r, color, dash, id) {
+    var L = Math.hypot(x2 - x1, y2 - y1) || 1, ux = (x2 - x1) / L, uy = (y2 - y1) / L;
+    var ax = x1 + ux * (r + 4), ay = y1 + uy * (r + 4), bx = x2 - ux * (r + 6), by = y2 - uy * (r + 6);
+    var hx = bx - ux * 11, hy = by - uy * 11, px = -uy * 6, py = ux * 6;
+    return (id ? '<g data-ring="' + id + '"><line x1="' + ax + '" y1="' + ay + '" x2="' + bx + '" y2="' + by + '" stroke="transparent" stroke-width="22"/>' : '<g>') +
+      '<line x1="' + ax + '" y1="' + ay + '" x2="' + hx + '" y2="' + hy + '" stroke="' + color + '" stroke-width="4"' + (dash ? ' stroke-dasharray="7 5"' : '') + '/>' +
+      '<polygon points="' + bx + ',' + by + ' ' + (hx + px) + ',' + (hy + py) + ' ' + (hx - px) + ',' + (hy - py) + '" fill="' + color + '"/></g>';
+  }
+  function nodeSVG(x, y, r, label, extra) {
+    // 丸の中は短く：かっこの中は省き、5文字をこえたら2行に（12-18）
+    var s = String(label).split(/[（(]/)[0] || String(label), lines = s.length > 4 ? [s.slice(0, Math.ceil(s.length / 2)), s.slice(Math.ceil(s.length / 2), 8)] : [s];
+    var fs = lines.length > 1 ? 12 : s.length > 2 ? 13 : 15;
+    var tx = lines.map(function (l, k) { return '<text x="' + x + '" y="' + (y + fs / 3 + (lines.length > 1 ? (k ? 8 : -8) : 0)) + '" text-anchor="middle" font-size="' + fs + '" font-weight="bold" fill="currentColor">' + esc(l) + '</text>'; }).join('');
+    return '<g ' + (extra || '') + '><title>' + esc(label) + '</title><circle cx="' + x + '" cy="' + y + '" r="' + r + '" fill="var(--card)" stroke="currentColor" stroke-width="1.5"/>' + tx + '</g>';
+  }
   function isChief() { return (me().chiefCats || []).length > 0; }
   function canGen() { return me().canSet || (me().mgrGroups || []).length > 0; }
   function todo() { return G.d.checks.filter(function (c) { return c.full && !c.done && me().chiefCats.indexOf(c.fromCat) >= 0; }); }
@@ -1438,6 +1500,7 @@
       tabs.push(['chief', '聞き取り・対応' + (n ? '<span class="gc-n">' + n + '</span>' : '')]);
       tabs.push(['items', '項目']);
     } else if (me().canSet) tabs.push(['items', '項目']);
+    if (me().all || (me().mgrGroups || []).length) tabs.push(['sum', 'まとめ']);
     if (canGen()) tabs.push(['set', me().canSet ? '設定' : '組み合わせ']);
     if (!tabs.some(function (t) { return t[0] === G.tab; })) G.tab = 'list';
     $('gcTabs').style.display = G.run ? 'none' : '';   // 聞き取り中はタブを隠して、目の前の項目だけにする
@@ -1447,6 +1510,7 @@
     else if (G.tab === 'chief') b.innerHTML = chiefHTML();
     else if (G.tab === 'items') b.innerHTML = itemsHTML();
     else if (G.tab === 'set') b.innerHTML = setHTML();
+    else if (G.tab === 'sum') b.innerHTML = sumHTML();
     else b.innerHTML = listHTML();
   }
 
@@ -1454,7 +1518,7 @@
   function listHTML() {
     var cs = G.d.checks, full = cs.filter(function (c) { return c.full; });
     var cnt = function (k) { return cs.filter(function (c) { var s = status(c)[0]; return k === '期限切れ' ? /期限切れ/.test(s) : s === k; }).length; };
-    var h = '<div class="gc-stats">' + [['完了', ''], ['未実施', ''], ['対応待ち', 'warn'], ['期限切れ', 'bad']].map(function (s) {
+    var h = ringHTML() + '<div class="gc-stats">' + [['完了', ''], ['未実施', ''], ['対応待ち', 'warn'], ['期限切れ', 'bad']].map(function (s) {
       return '<button class="gc-stat ' + s[1] + (G.filter === s[0] ? ' on' : '') + '" data-f="' + s[0] + '"><b>' + cnt(s[0]) + '</b><span>' + (s[0] === '未実施' ? '未実施（期限内）' : s[0]) + '</span></button>';
     }).join('') + '</div>';
     h += '<p class="gc-sub">' + (G.filter ? '「' + G.filter + '」だけを表示しています。もう一度押すと全部に戻ります。' : '数字を押すと、その状態のものだけを表示します。カードを押すと中身が見られます。') + '</p>';
@@ -1466,10 +1530,25 @@
       h += '<p class="gc-sub">だれがだれに聞いたかは、主任と管理者だけが見られます。</p>';
     }
     var goods = cs.filter(function (c) { return c.good; });
-    h += '<h3>良かった点（持ち帰りたいこと）</h3>' + (goods.length ? goods.map(function (c) {
-      return '<div class="gc-card tint"><div class="gc-sub">' + esc(catName(c.fromCat)) + ' → ' + esc(catName(c.toCat)) + '</div>' + esc(c.good) + '</div>';
-    }).join('') : '<div class="gc-empty">まだありません。</div>');
+    h += '<h3>良かった点（持ち帰りたいこと）</h3><p class="gc-sub">よその部署の良い取り組みを自分の部署に取り入れたら、「うちでも取り入れた」で記録してください。取り入れられた部署とグループの管理者に、Mattermost で知らせます。</p>' + (goods.length ? goods.map(goodHTML).join('') : '<div class="gc-empty">まだありません。</div>');
     return h;
+  }
+  function goodHTML(c) {
+    var mine = (me().chiefCats || []).filter(function (k) { return k !== c.toCat && !(c.adopts || []).some(function (a) { return a.cat === k; }); });
+    var h = '<div class="gc-card tint"><div class="gc-sub">' + esc(catName(c.toCat)) + 'の取り組み（' + esc(catName(c.fromCat)) + 'の主任が聞き取り）</div>' + esc(c.good);
+    (c.adopts || []).forEach(function (a) {
+      h += '<div class="gc-rule" style="color:var(--primary)">★ ' + esc(catName(a.cat)) + 'が取り入れました：' + esc(a.text) + '（' + esc(a.by) + '・' + esc(a.at) + '）</div>';
+    });
+    if (mine.length) {
+      if (G.adopt === c.id) {
+        h += (mine.length > 1 ? '<select id="gcAdCat" style="margin-top:8px">' + mine.map(function (k) { return '<option value="' + esc(k) + '">' + esc(catName(k)) + '</option>'; }).join('') + '</select>' : '<input type="hidden" id="gcAdCat" value="' + esc(mine[0]) + '">') +
+          '<textarea id="gcAdText" maxlength="200" style="margin-top:8px" placeholder="何をどう取り入れたか（例：申し送りノートの書き方をまねて、うちでも始めた）"></textarea>' +
+          '<div class="gc-row" style="margin-top:8px"><button class="gc-btn small" data-adsave="' + c.id + '">記録する</button><button class="gc-btn sub small" data-adcancel="1">やめる</button></div>';
+      } else {
+        h += '<div style="margin-top:8px"><button class="gc-btn sub small" data-adopt="' + c.id + '">うちでも取り入れた</button></div>';
+      }
+    }
+    return h + '</div>';
   }
   function cardHTML(c) {
     var st = status(c), op = G.open === c.id, its = itemsOf(c);
@@ -1495,26 +1574,140 @@
 
   // 主任：聞き取り・対応
   function chiefHTML() {
-    var t = todo(), f = fixes();
-    var h = '<h3 style="margin-top:0">聞き取りに行く</h3>';
-    h += t.length ? t.map(function (c) {
-      var st = status(c), its = itemsOf(c);
-      return '<div class="gc-card"><div class="gc-row"><span class="gc-big">' + esc(catName(c.toCat)) + 'の ' + esc(c.staffName || '（職員がいません）') + 'さん</span><span class="gc-sp"></span><span class="gc-chip ' + st[1] + '">' + st[0] + '</span></div>' +
-        '<div class="gc-sub">期限 ' + fmtD(c.due) + '／項目 ' + its.length + '個</div>' +
-        '<button class="gc-btn wide" style="margin-top:10px" data-start="' + c.id + '"' + (its.length ? '' : ' disabled') + '>聞き取りを始める</button>' +
-        (its.length ? '' : '<p class="gc-err">相手の部署に、まだ項目が登録されていません。</p>') + '</div>';
-    }).join('') : '<div class="gc-empty">今は聞き取りの予定はありません。</div>';
-    h += '<h3>言われたことに対応する</h3>';
-    var open = f.filter(function (x) { return !x.x.fix; }), done = f.filter(function (x) { return x.x.fix; });
-    h += open.length ? open.map(function (o) {
-      var it = o.c.items[o.i], key = o.c.id + '_' + o.i;
-      return '<div class="gc-card pink"><span class="gc-chip bad">' + ANS[o.x.ans] + '／' + FQA[o.x.fq] + '</span> ' + itemHTML(it) +
-        '<div class="gc-rule">' + esc(catName(o.c.fromCat)) + 'の主任が聞き取り／対応期限 ' + fmtD(o.c.fixDue) + (o.x.why ? '／違い：' + esc(o.x.why) : '') + '</div>' +
-        '<textarea id="gcFix' + key + '" placeholder="どう対応したか（例：朝礼で手順を確認し、チェック表を貼り直した）" style="margin-top:8px"></textarea>' +
-        '<button class="gc-btn wide" style="margin-top:8px" data-fix="' + key + '">対応を記録</button></div>';
-    }).join('') : '<div class="gc-empty">対応が必要なものはありません。</div>';
+    var t = todo(), f = fixes(), open = f.filter(function (x) { return !x.x.fix; }), done = f.filter(function (x) { return x.x.fix; });
+    var h = '<div class="gc-big" style="margin:0 0 10px">あなたの次の一歩</div>';
+    t.sort(function (a, b) { return String(a.due).localeCompare(String(b.due)); });
+    h += t.map(function (c) {
+      var its = itemsOf(c), n = daysLeft(c.due);
+      return '<div class="gc-todo go' + (n != null && n < 0 ? ' late' : '') + '"><small>聞き取りに行く</small><span class="t">' + esc(catName(c.toCat)) + 'の ' + esc(c.staffName || '（職員がいません）') + 'さんに聞く</span>' +
+        '<span class="d">' + dayBadge(n) + '</span><span class="m">期限 ' + fmtD(c.due) + '・' + its.length + '項目</span>' +
+        '<button class="gc-btn" data-start="' + c.id + '"' + (its.length ? '' : ' disabled') + '>聞き取りを始める</button>' +
+        (its.length ? '' : '<p class="m" style="margin:6px 0 0">相手の部署に、まだ項目が登録されていません。</p>') + '</div>';
+    }).join('');
+    h += open.map(function (o) {
+      var it = o.c.items[o.i], key = o.c.id + '_' + o.i, n = daysLeft(o.c.fixDue);
+      return '<div class="gc-todo fixc' + (n != null && n < 0 ? ' late' : '') + '"><small>言われたことに対応する</small><span class="t">' + esc(it.title) + '</span>' +
+        '<span class="d">' + dayBadge(n) + '</span><span class="m">「' + ANS[o.x.ans] + '／' + FQA[o.x.fq] + '」・' + esc(catName(o.c.fromCat)) + 'の主任から' + (o.x.why ? '・' + esc(o.x.why) : '') + '</span>' +
+        '<div class="gc-rule" style="color:inherit;opacity:.85">正しいやり方：' + esc(it.howto || '') + '</div>' +
+        '<textarea id="gcFix' + key + '" placeholder="どう対応したか（例：朝礼で手順を確認し、チェック表を貼り直した）"></textarea>' +
+        '<button class="gc-btn" data-fix="' + key + '">対応を書く</button></div>';
+    }).join('');
+    if (!t.length && !open.length) h += '<div class="gc-card tint"><b>今やることはありません。</b><div class="gc-sub">次の聞き取りが決まると、ここに出ます。</div></div>';
+    // 自分の部署の項目の続き具合（回ごとの色の帯）と、広がった取り組み
+    (me().chiefCats || []).forEach(function (cat) {
+      var its = G.d.items.filter(function (i) { return i.cat === cat; }), ds = donesOf(cat).slice(-4);
+      var spread = 0; G.d.checks.forEach(function (c) { if (c.toCat === cat) spread += (c.adopts || []).length; });
+      h += '<div class="gc-card" style="margin-top:12px"><b>' + esc(catName(cat)) + 'の項目の続き具合</b><div class="gc-sub">左から古い回。緑＝できている、黄＝もう少し、赤＝止まっている</div>';
+      h += its.length ? its.map(function (it) {
+        var segs = ds.map(function (c) { var k = -1; (c.items || []).forEach(function (x, j) { if (String(x.id) === String(it.id)) k = j; }); return k < 0 ? '' : '<i class="k-' + aKind(c.answers[k]) + '"></i>'; }).filter(Boolean);
+        return '<div style="font-size:14px;margin-top:8px">' + esc(it.title) + '</div><div class="gc-bars">' + (segs.length ? segs.join('') : '<i></i>') + '</div>';
+      }).join('') : '<div class="gc-empty">まだ項目がありません。「項目」から登録します。</div>';
+      if (spread) h += '<div class="gc-rule" style="color:#11865a;font-weight:bold">★ ' + esc(catName(cat)) + 'の取り組みが、' + spread + 'つの部署に広がりました</div>';
+      h += '</div>';
+    });
     if (done.length) h += '<p class="gc-sub">対応済み：' + done.length + '件（一覧の各カードで見られます）</p>';
     return h;
+  }
+
+  // 案2：グループの輪の図（最新の回）
+  function ringHTML() {
+    var full = G.d.checks.filter(function (c) { return c.full; });
+    var gids = G.d.groups.filter(function (g) { return full.some(function (c) { return c.groupId === g.id; }); });
+    if (!gids.length) return '';
+    if (!G.ring || !gids.some(function (g) { return g.id === G.ring; })) G.ring = gids[0].id;
+    var g = gids.filter(function (x) { return x.id === G.ring; })[0];
+    var mine = full.filter(function (c) { return c.groupId === g.id; }), rd = Math.max.apply(null, mine.map(function (c) { return c.round || 1; }));
+    var cs = mine.filter(function (c) { return (c.round || 1) === rd; });
+    var order = []; // 矢印をたどって輪の順番にする
+    var start = cs[0] && cs[0].fromCat, cur = start;
+    for (var k = 0; k < 12 && cur; k++) { if (order.indexOf(cur) >= 0) break; order.push(cur); var nx = cs.filter(function (c) { return c.fromCat === cur; })[0]; cur = nx && nx.toCat; }
+    g.cats.forEach(function (c) { if (order.indexOf(c) < 0) order.push(c); });
+    var h = '<div class="gc-card gc-ring"><div class="gc-chips">' + gids.map(function (x) { return '<button data-rg="' + esc(x.id) + '" class="' + (x.id === g.id ? 'on' : '') + '">' + esc(x.name) + '</button>'; }).join('') + '</div>';
+    if (order.length > 6) return h + '<div class="gc-sub">部署が多いので、図は出しません。下の一覧で見てください。</div></div>';
+    var W = 340, H = 290, cx = 170, cy = 150, R = order.length === 2 ? 95 : 110, r = 32, n = order.length, s = '';
+    var P = order.map(function (_, i) { return n === 2 ? [cx + (i ? R : -R), cy] : polyPos(n, i, cx, cy, R); });
+    cs.forEach(function (c) {
+      var i = order.indexOf(c.fromCat), j = order.indexOf(c.toCat); if (i < 0 || j < 0) return;
+      var k = stKind(c), a = P[i], b = P[j], off = n === 2 ? (i < j ? -22 : 22) : 0;
+      s += arrowSVG(a[0], a[1] + off, b[0], b[1] + off, r, KC[k], k === 'gr', c.id);
+      var mx = (a[0] + b[0]) / 2, my = (a[1] + b[1]) / 2 + off * 2, ox = mx - cx, oy = my - cy, ol = Math.hypot(ox, oy) || 1;
+      s += '<text x="' + (mx + ox / ol * 18) + '" y="' + (my + oy / ol * 18 + 4) + '" text-anchor="middle" font-size="12" font-weight="bold" fill="' + KC[k] + '" pointer-events="none">' + status(c)[0] + '</text>';
+    });
+    order.forEach(function (d, i) { s += nodeSVG(P[i][0], P[i][1], r, catName(d)); });
+    s += '<text x="' + cx + '" y="' + (cy + 4) + '" text-anchor="middle" font-size="12" fill="var(--muted)">' + rd + '回目</text>';
+    return h + '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="' + esc(g.name) + 'の聞き取りの向きと状態">' + s + '</svg><div class="gc-sub">矢印＝聞きに行く向き。矢印を押すと、その聞き取りの中身が下に開きます。</div></div>';
+  }
+
+  // 案3：まとめ（理事・グループの管理者。3か月ごとの会議の材料）
+  function sumHTML() {
+    var months = G.months || 3, t0 = dnum(G.d.today), from = t0 - Math.round(months * 30.4), prevFrom = from - Math.round(months * 30.4);
+    var full = G.d.checks.filter(function (c) { return c.full; });
+    var inP = function (c, a, b) { var d = dnum(c.doneAt); return d != null && d > a && d <= b; };
+    var rate = function (a, b) { var ok = 0, all = 0; full.forEach(function (c) { if (c.done && inP(c, a, b)) (c.answers || []).forEach(function (x) { all++; if (aKind(x) === 'ok') ok++; }); }); return all ? Math.round(ok * 100 / all) : null; };
+    var r1 = rate(from, t0), r0 = rate(prevFrom, from);
+    // 立て直せた：前の回で対応が要った項目が、次の回で「決まり通り・頻度どおり」になった
+    var fixed = [], cats = [];
+    full.forEach(function (c) { if (cats.indexOf(c.toCat) < 0) cats.push(c.toCat); });
+    cats.forEach(function (cat) {
+      var last = {};
+      donesOf(cat).forEach(function (c) {
+        (c.items || []).forEach(function (it, j) {
+          var k = aKind(c.answers[j]), pk = last[it.id];
+          if ((pk === 'ng' || pk === 'wa') && k === 'ok' && inP(c, from, t0)) fixed.push({ cat: cat, title: it.title });
+          last[it.id] = k;
+        });
+      });
+    });
+    var spread = [];
+    full.forEach(function (c) { (c.adopts || []).forEach(function (a) { var d = dnum(a.at); if (d != null && d > from) spread.push({ from: c.toCat, to: a.cat }); }); });
+    var openFix = 0; full.forEach(function (c) { openFix += c.done ? (c.openFix || 0) : 0; });
+    var h = '<div class="gc-row" style="margin-bottom:10px"><span class="gc-big">この' + months + 'か月の組織の動き</span><span class="gc-sp"></span><select id="gcMonths" style="width:auto">' + [3, 6, 12].map(function (m) { return '<option value="' + m + '"' + (m === months ? ' selected' : '') + '>' + m + 'か月</option>'; }).join('') + '</select></div>';
+    h += '<div class="gc-sum"><div><b>' + fixed.length + '</b><span>立て直せた項目</span></div><div><b>' + spread.length + '</b><span>広がった取り組み</span></div><div><b>' + (r1 == null ? '－' : r1 + '%') + '</b><span>できている割合' +
+      (r1 != null && r0 != null ? ' <span class="' + (r1 >= r0 ? 'gc-up' : 'gc-down') + '">' + (r1 >= r0 ? '↑' : '↓') + Math.abs(r1 - r0) + '</span>' : '') + '</span></div></div>';
+    h += '<div class="gc-sub" style="margin-bottom:6px">部署ごとの回の並び（左から古い回、いちばん右が最新）。色は、その回でいちばん悪かった項目の色です。</div>';
+    h += '<div style="overflow-x:auto"><table class="gc-tbl"><thead><tr><th>部署</th><th colspan="4">回</th><th></th></tr></thead><tbody>' + cats.map(function (cat) {
+      var all = full.filter(function (c) { return c.toCat === cat; }).sort(function (a, b) { return String(a.done ? a.doneAt : '9' + a.due).localeCompare(String(b.done ? b.doneAt : '9' + b.due)); }).slice(-4);
+      var ks = all.map(cKind), cells = ks.map(function (k) { return '<td><span class="gc-dot k-' + k + '"></span></td>'; });
+      while (cells.length < 4) cells.unshift('<td></td>');
+      var doneKs = all.filter(function (c) { return c.done; }).map(cKind), lastK = doneKs[doneKs.length - 1];
+      var up = lastK === 'ok' && doneKs.slice(0, -1).some(function (k) { return k === 'ng' || k === 'wa'; });
+      var star = 0; full.forEach(function (c) { if (c.toCat === cat) star += (c.adopts || []).length; });
+      return '<tr><td>' + esc(catName(cat)) + '</td>' + cells.join('') + '<td>' + (up ? '<span class="gc-up">立て直し</span>' : '') + (star ? ' ★' + star : '') + '</td></tr>';
+    }).join('') + '</tbody></table></div>';
+    h += '<h3>立て直せたこと</h3>' + (fixed.length ? fixed.map(function (x) { return '<div class="gc-card tint">' + esc(catName(x.cat)) + '：' + esc(x.title) + '</div>'; }).join('') : '<div class="gc-empty">この期間はまだありません。</div>');
+    h += '<h3>広がった取り組み</h3>' + (spread.length ? spread.map(function (x) { return '<div class="gc-card tint">★ ' + esc(catName(x.from)) + 'の取り組みを ' + esc(catName(x.to)) + 'が取り入れました</div>'; }).join('') : '<div class="gc-empty">この期間はまだありません。</div>');
+    h += '<h3>まだ残っていること</h3><div class="gc-card">' + (openFix ? '対応を待っている項目が <b>' + openFix + '</b> つあります（一覧の「対応待ち」で見られます）' : '対応を待っている項目はありません。') + '</div>';
+    h += '<p class="gc-sub">3か月ごとの主任・管理者の会議の材料に使えます。会議で決めた新しい取り組みは、各部署の主任が「項目」に登録すると、次の回の聞き取りで確かめられます。</p>';
+    return h;
+  }
+
+  // 案4：図で順番を決める（組み合わせを作る）
+  function autoOrder(g) {
+    var best = g.cats.slice();
+    for (var t = 0; t < 40; t++) {
+      var o = g.cats.slice().sort(function () { return Math.random() - .5; });
+      best = o; if (o.length <= 2 || o.every(function (d, i) { return (g.prev || []).indexOf(d + '>' + o[(i + 1) % o.length]) < 0; })) break;
+    }
+    return best;
+  }
+  function polyHTML(g, drag) {
+    var o = G.ord[g.id], n = o.length, W = 340, H = 290, cx = 170, cy = 150, R = n === 2 ? 95 : 110, r = 32, s = '';
+    var P = o.map(function (_, i) { return n === 2 ? [cx + (i ? R : -R), cy] : polyPos(n, i, cx, cy, R); });
+    if (n > 2) s += '<polygon points="' + P.map(function (p) { return p.join(','); }).join(' ') + '" fill="var(--primary-light, #e6f0ec)" opacity=".7"/>';
+    o.forEach(function (d, i) {
+      var t = o[(i + 1) % n], same = (g.prev || []).indexOf(d + '>' + t) >= 0, off = n === 2 ? (i ? 22 : -22) : 0;
+      if (n === 2 && i === 1) { s += arrowSVG(P[1][0], P[1][1] + off, P[0][0], P[0][1] + off, r, same ? KC.ng : KC.ok, same); return; }
+      s += arrowSVG(P[i][0], P[i][1] + off, P[(i + 1) % n][0], P[(i + 1) % n][1] + off, r, same ? KC.ng : KC.ok, same);
+    });
+    o.forEach(function (d, i) { var x = P[i][0], y = P[i][1]; if (drag && drag.i === i) { x = drag.x; y = drag.y; } s += nodeSVG(x, y, r, catName(d), 'class="gc-node" data-pi="' + i + '"'); });
+    return s;
+  }
+  function pairsHTML(g) {
+    var o = G.ord[g.id], n = o.length;
+    return o.map(function (d, i) {
+      var t = o[(i + 1) % n], same = (g.prev || []).indexOf(d + '>' + t) >= 0;
+      return '<li><span class="n">' + (i + 1) + '</span><span><b>' + esc(catName(d)) + '</b> の主任が <b>' + esc(catName(t)) + '</b> に聞きに行く</span><span class="x" style="color:' + (same ? KC.ng : KC.ok) + '">' + (same ? '前の回と同じ' : '新しい組み合わせ') + '</span></li>';
+    }).join('');
   }
 
   // 聞き取り（1項目ずつ。スマホ向け）
@@ -1587,11 +1780,18 @@
     var gens = G.d.groups.filter(function (g) { return me().canSet || me().mgrGroups.indexOf(g.id) >= 0; });
     var d14 = new Date(G.d.today + 'T00:00:00'); d14.setDate(d14.getDate() + 14);
     var def = d14.getFullYear() + '-' + ('0' + (d14.getMonth() + 1)).slice(-2) + '-' + ('0' + d14.getDate()).slice(-2);
-    h += '<h3 style="margin-top:0">次の組み合わせを作る</h3><p class="gc-sub">同じグループの中で、前の回と同じ相手を避けて組みます。聞く職員はランダムに選びます。期限は細かく区切ってください（例：12月第3週の金曜）。</p>';
+    h += '<h3 style="margin-top:0">次の組み合わせを作る</h3><p class="gc-sub">部署を図の角に置き、矢印の順に「次の部署に聞きに行く」形にします。部署をドラッグして別の角に重ねると入れ替わります。前の回と同じ組み合わせは赤い点線になります。聞く職員はランダムに選びます。期限は細かく区切ってください（例：12月第3週の金曜）。</p>';
+    G.ord = G.ord || {};
     h += gens.length ? gens.map(function (g) {
       var ok = g.managers.length && g.cats.length >= 2;
       return '<div class="gc-card"><div class="gc-big">' + esc(g.name) + '</div><div class="gc-sub">' + g.cats.map(catName).map(esc).join('・') + '／管理者：' + (g.managers.map(function (m) { return esc(m.name); }).join('・') || '未設定') + '／' + g.cycle + 'か月に1回</div>' +
-        (ok ? '<div class="gc-row" style="margin-top:8px"><input type="date" id="gcDue_' + esc(g.id) + '" value="' + def + '" style="flex:1 1 160px"><button class="gc-btn" data-gen="' + esc(g.id) + '">作る</button></div>'
+        (ok ? (function () {
+          if (!G.ord[g.id] || G.ord[g.id].length !== g.cats.length || G.ord[g.id].some(function (c) { return g.cats.indexOf(c) < 0; })) G.ord[g.id] = autoOrder(g);
+          return (g.cats.length <= 6 ? '<div class="gc-poly"><svg viewBox="0 0 340 290" data-poly="' + esc(g.id) + '" role="img" aria-label="' + esc(g.name) + 'の聞き取りの順番。部署をドラッグで入れ替えられる">' + polyHTML(g) + '</svg></div>' : '') +
+            '<ol class="gc-pairs" id="gcPairs_' + esc(g.id) + '">' + pairsHTML(g) + '</ol>' +
+            '<div class="gc-row" style="margin-top:8px"><button class="gc-btn sub small" data-reord="' + esc(g.id) + '">自動で組み直す</button></div>' +
+            '<div class="gc-row" style="margin-top:8px"><input type="date" id="gcDue_' + esc(g.id) + '" value="' + def + '" style="flex:1 1 160px"><button class="gc-btn" data-gen="' + esc(g.id) + '">この順番で作る</button></div>';
+        })()
           : '<p class="gc-err">' + (g.managers.length ? '部署を2つ以上入れてください。' : '管理者が決まっていないため、始められません。') + '</p>') + '</div>';
     }).join('') : '<div class="gc-empty">グループがまだありません。</div>';
     if (!me().canSet) return h;
@@ -1619,6 +1819,14 @@
     }).join('') + '</div>' : '<div class="gc-empty">グループに部署を入れると、ここに出ます。</div>';
     if (G.err) h += '<p class="gc-err">' + esc(G.err) + '</p>';
     h += '<div class="gc-row" style="margin-top:14px"><button class="gc-btn" data-ssave="1">設定を保存</button>' + (S.dirty ? '<span class="gc-sub">まだ保存していません</span>' : '') + '</div>';
+    // Mattermost のお知らせ（理事・システムだけ。最近30件）
+    var ns = G.d.notices || [];
+    h += '<h3>Mattermost のお知らせ</h3><p class="gc-sub">タスク係の Bot から本人に届きます。組み合わせを作ったとき・聞き取りを記録したとき（全部できていたらグループの管理者にも）・良い取り組みを取り入れたときと、毎日 9:35（期限の3日前・当日・過ぎたとき、対応の期限の当日・過ぎたとき）。Mattermost のユーザー名が登録されていない人には届きません。</p>' +
+      '<div class="gc-row" style="margin-bottom:8px"><button class="gc-btn sub small" data-daily="1">今日のお知らせを今すぐ作る</button><span class="gc-sub">（毎日 9:35 の分。同じ知らせは1回だけ）</span></div>';
+    h += ns.length ? ns.map(function (n) {
+      var st = n.sent ? ['送った', 'ok'] : (n.note ? [n.note, 'bad'] : ['送る待ち', 'wait']);
+      return '<div class="gc-card"><div class="gc-row"><span class="gc-sub">' + esc(n.at) + '・' + esc(n.to) + (n.mm ? '（@' + esc(n.mm) + '）' : '') + '</span><span class="gc-sp"></span><span class="gc-chip ' + st[1] + '">' + esc(st[0]) + '</span></div><div class="gc-rule" style="color:var(--text)">' + esc(n.text) + '</div></div>';
+    }).join('') : '<div class="gc-empty">まだありません。</div>';
     return h;
   }
 
@@ -1631,6 +1839,14 @@
     if (a('data-f') != null) { G.filter = G.filter === a('data-f') ? '' : a('data-f'); render(); return; }
     if (a('data-open') != null) { var id = +a('data-open'); G.open = G.open === id ? null : id; render(); return; }
     if (a('data-start') != null) { startRun(a('data-start')); return; }
+    if (a('data-adopt') != null) { G.adopt = +a('data-adopt'); render(); return; }
+    if (a('data-adcancel')) { G.adopt = null; render(); return; }
+    if (a('data-adsave') != null) {
+      var at = $('gcAdText').value.trim();
+      if (!at) { alertBox('何をどう取り入れたか、ひとこと書いてください。'); return; }
+      call('apiGcAdopt', [state.token, a('data-adsave'), $('gcAdCat').value, at], function () { G.adopt = null; load(function () { alertBox('記録しました。取り入れられた部署とグループの管理者に知らせます。'); }); });
+      return;
+    }
     if (a('data-quit')) { confirmBox('聞き取りをやめる', '入力した答えは消えます。やめますか？', function () { G.run = null; render(); }); return; }
     if (a('data-ch') != null) { keepWhy(); G.run.a[G.run.i][a('data-ch')] = +a('data-v'); G.run.err = ''; render(); return; }
     if (a('data-nav') != null) {
@@ -1667,10 +1883,13 @@
           if (res && res.pending) { confirmBox('作り直す', res.message, function () { go(true); }); return; }
           if (res && res.relogin) { resetToLogin(res.message); return; }
           alertBox((res && res.message) || 'エラーが発生しました');
-        }).apiGcGenerate(state.token, gid, due, !!re);
+        }).apiGcGenerate(state.token, gid, due, !!re, (G.ord || {})[gid] || []);
       };
       go(false); return;
     }
+    if (a('data-reord')) { var rg = G.d.groups.filter(function (x) { return x.id === a('data-reord'); })[0]; if (rg) { G.ord[rg.id] = autoOrder(rg); render(); } return; }
+    if (a('data-rg')) { G.ring = a('data-rg'); render(); return; }
+    if (a('data-daily')) { call('apiGcDaily', [state.token], function (res) { load(function () { alertBox('お知らせを ' + res.made + ' 件作りました。'); }); }); return; }
     var S = G.set;
     if (!S) return;
     if (a('data-gcat') != null) { var g = S.groups[+a('data-gcat')], c = a('data-c'); g.cats = g.cats.indexOf(c) >= 0 ? g.cats.filter(function (x) { return x !== c; }) : g.cats.concat([c]); S.dirty = true; render(); return; }
@@ -1682,8 +1901,37 @@
       call('apiGcSettingsSave', [state.token, { groups: S.groups, respDays: S.respDays }], function () { G.set = null; G.err = ''; load(function () { alertBox('設定を保存しました。'); }); });
     }
   });
+  body.addEventListener('click', function (e) {
+    var rr = e.target.closest && e.target.closest('[data-ring]');
+    if (!rr) return;
+    G.open = +rr.getAttribute('data-ring'); G.filter = ''; render();
+    var el = document.querySelector('[data-open="' + G.open + '"]'); if (el) el.scrollIntoView({ block: 'center' });
+  });
+  // 図の部署をドラッグして入れ替える
+  var pd = null;
+  function svgPt(svg, e) { var r = svg.getBoundingClientRect(); return [(e.clientX - r.left) * 340 / r.width, (e.clientY - r.top) * 290 / r.height]; }
+  body.addEventListener('pointerdown', function (e) {
+    var nd = e.target.closest && e.target.closest('.gc-node'), svg = nd && nd.closest('svg[data-poly]');
+    if (!svg) return;
+    var g = G.d.groups.filter(function (x) { return x.id === svg.getAttribute('data-poly'); })[0]; if (!g) return;
+    var q = svgPt(svg, e); pd = { svg: svg, g: g, i: +nd.getAttribute('data-pi'), x: q[0], y: q[1] };
+    try { svg.setPointerCapture(e.pointerId); } catch (er) {}
+    svg.innerHTML = polyHTML(g, pd); e.preventDefault();
+  });
+  body.addEventListener('pointermove', function (e) { if (!pd) return; var q = svgPt(pd.svg, e); pd.x = q[0]; pd.y = q[1]; pd.svg.innerHTML = polyHTML(pd.g, pd); });
+  function pdEnd(e) {
+    if (!pd) return;
+    var o = G.ord[pd.g.id], n = o.length, best = pd.i, bd = 1e9;
+    o.forEach(function (_, j) { var p = n === 2 ? [170 + (j ? 95 : -95), 150] : polyPos(n, j, 170, 150, 110), dd = Math.hypot(p[0] - pd.x, p[1] - pd.y); if (dd < bd) { bd = dd; best = j; } });
+    if (best !== pd.i) { var tmp = o[best]; o[best] = o[pd.i]; o[pd.i] = tmp; }
+    var g = pd.g, svg = pd.svg; pd = null; svg.innerHTML = polyHTML(g);
+    var ol = $('gcPairs_' + g.id); if (ol) ol.innerHTML = pairsHTML(g);
+  }
+  body.addEventListener('pointerup', pdEnd);
+  body.addEventListener('pointercancel', function () { if (pd) { var g = pd.g, svg = pd.svg; pd = null; svg.innerHTML = polyHTML(g); } });
   body.addEventListener('change', function (e) {
     var t = e.target, a = function (k) { return t.getAttribute(k); };
+    if (t.id === 'gcMonths') { G.months = +t.value; render(); return; }
     if (t.id === 'gcItemCat') { G.itemCat = t.value; G.itemEdit = null; render(); return; }
     var S = G.set; if (!S) return;
     if (a('data-gname') != null) { S.groups[+a('data-gname')].name = t.value; S.dirty = true; return; }
