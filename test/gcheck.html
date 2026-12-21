@@ -1664,11 +1664,14 @@
     var h = '<div class="gc-row" style="margin-bottom:10px"><span class="gc-big">この' + months + 'か月の組織の動き</span><span class="gc-sp"></span><select id="gcMonths" style="width:auto">' + [3, 6, 12].map(function (m) { return '<option value="' + m + '"' + (m === months ? ' selected' : '') + '>' + m + 'か月</option>'; }).join('') + '</select></div>';
     h += '<div class="gc-sum"><div><b>' + fixed.length + '</b><span>立て直せた項目</span></div><div><b>' + spread.length + '</b><span>広がった取り組み</span></div><div><b>' + (r1 == null ? '－' : r1 + '%') + '</b><span>できている割合' +
       (r1 != null && r0 != null ? ' <span class="' + (r1 >= r0 ? 'gc-up' : 'gc-down') + '">' + (r1 >= r0 ? '↑' : '↓') + Math.abs(r1 - r0) + '</span>' : '') + '</span></div></div>';
-    h += '<div class="gc-sub" style="margin-bottom:6px">部署ごとの回の並び（左から古い回、いちばん右が最新）。色は、その回でいちばん悪かった項目の色です。</div>';
-    h += '<div style="overflow-x:auto"><table class="gc-tbl"><thead><tr><th>部署</th><th colspan="4">回</th><th></th></tr></thead><tbody>' + cats.map(function (cat) {
-      var all = full.filter(function (c) { return c.toCat === cat; }).sort(function (a, b) { return String(a.done ? a.doneAt : '9' + a.due).localeCompare(String(b.done ? b.doneAt : '9' + b.due)); }).slice(-4);
-      var ks = all.map(cKind), cells = ks.map(function (k) { return '<td><span class="gc-dot k-' + k + '"></span></td>'; });
-      while (cells.length < 4) cells.unshift('<td></td>');
+    h += '<div class="gc-sub" style="margin-bottom:6px">部署ごとに、聞き取りを受けた回を左から順に並べています（最新の4回まで）。色は、その回でいちばん悪かった項目の色です：<span class="gc-dot k-ok" style="width:10px;height:10px"></span> できている <span class="gc-dot k-wa" style="width:10px;height:10px"></span> もう少し <span class="gc-dot k-ng" style="width:10px;height:10px"></span> 止まっている <span class="gc-dot k-gr" style="width:10px;height:10px"></span> まだ・わからない</div>';
+    h += '<div style="overflow-x:auto"><table class="gc-tbl"><thead><tr><th>部署</th><th colspan="4">聞き取りを受けた回</th><th></th></tr></thead><tbody>' + cats.map(function (cat) {
+      var every = full.filter(function (c) { return c.toCat === cat; }).sort(function (a, b) { return String(a.done ? a.doneAt : '9' + a.due).localeCompare(String(b.done ? b.doneAt : '9' + b.due)); });
+      var skip = Math.max(0, every.length - 4), all = every.slice(skip);
+      var ks = all.map(cKind), cells = all.map(function (c, i) {
+        return '<td title="' + esc(c.done ? '記録 ' + c.doneAt : '期限 ' + c.due) + '"><span class="gc-dot k-' + ks[i] + '"></span><div style="font-size:11px;color:var(--muted);margin-top:2px">' + (skip + i + 1) + '回目' + (c.done ? '' : '（まだ）') + '</div></td>';
+      });
+      while (cells.length < 4) cells.push('<td></td>');   // 左から1回目・2回目…と詰める
       var doneKs = all.filter(function (c) { return c.done; }).map(cKind), lastK = doneKs[doneKs.length - 1];
       var up = lastK === 'ok' && doneKs.slice(0, -1).some(function (k) { return k === 'ng' || k === 'wa'; });
       var star = 0; full.forEach(function (c) { if (c.toCat === cat) star += (c.adopts || []).length; });
