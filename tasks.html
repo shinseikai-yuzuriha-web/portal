@@ -1658,7 +1658,7 @@
   function findTask(id) { for (var i = 0; i < T.tasks.length; i++) if (String(T.tasks[i].id) === String(id)) return T.tasks[i]; return null; }
   function openTask(id) {
     call('apiTaskGet', [state.token, id], function (res) {
-      T.open = res.task; T.notes = res.notes; T.files = res.files || []; T.fileKeep = res.fileKeepDays || 30; T.fileExpire = res.fileExpire || ''; T.showNotes = res.showNotes; T.edit = null;
+      T.open = res.task; T.notes = res.notes; T.files = res.files || []; T.fileKeep = res.fileKeepDays || 30; T.fileExpire = res.fileExpire || ''; T.showNotes = res.showNotes; T.showFiles = !!res.showFiles; T.contact = res.contact || {}; T.contacts = res.contacts || []; T.edit = null;
       renderDialog(); $('tkDialog').classList.add('show'); $('tkDialog').scrollTop = 0;
       load();   // 目印を消した状態に更新
     });
@@ -1698,9 +1698,22 @@
           '<div class="row" style="margin-top:6px"><span class="spacer"></span><button class="primary" data-act="note">送る</button></div>' : '') +
         '</div>';
     }
+    // 事務長へ連絡（2026-12-25 米須さん）：担当者・頼んだ人が送れる。相手に Mattermost の DM。記録は送った人・受け取った人にだけ見える
+    var contact = '', C = T.contact || {};
+    if (C.canSend || (T.contacts || []).length) {
+      var who = (C.names || []).length ? (C.names || []).join('・') + 'さん（' + (C.post || '事務長') + '）' : (C.post || '事務長');
+      contact = '<div class="tk-sec tk-contact"><h3>' + esc(who) + 'へ連絡</h3>' +
+        ((T.contacts || []).length ? '<ul class="tk-notes">' + T.contacts.map(function (n) {
+          return '<li class="' + (n.mine ? 'mine' : '') + '"><div class="tk-nh">' + esc(n.byName) + ' → ' + esc((n.toNames || []).join('・')) + '・' + esc(n.at) + '</div><div class="tk-nb">' + esc(n.body) + '</div></li>'; }).join('') + '</ul>' : '') +
+        (C.canSend ? '<label for="tkContactText" style="margin-top:10px">' + esc(who) + 'へのメッセージ</label>' +
+          '<textarea id="tkContactText" maxlength="500" placeholder="例：この件、来週の会議で相談させてください"></textarea>' +
+          '<p class="hint" style="margin:4px 0 0">Mattermost で ' + esc(who) + 'に届きます（このタスクも見られるようになります）。担当者・頼んだ人のほかの人には見えません。</p>' +
+          '<div class="row" style="margin-top:6px"><span class="spacer"></span><button class="primary" data-act="contact">送る</button></div>' : '') +
+        '</div>';
+    }
     // 付けたファイル（2026-12-10 照屋さんの依頼）：見られるのは連絡と同じ人。付けられるのは担当者と頼んだ人
     var files = '';
-    if (T.showNotes && (T.files.length || t.canNote)) {
+    if ((T.showNotes || T.showFiles) && (T.files.length || t.canNote)) {   // 2026-12-25：いつもタスクを見られる人もファイルを見られる（見るだけ）
       files = '<div class="tk-sec"><h3>ファイル</h3>' +
         // 自動で消すお知らせ（2026-12-10）
         (T.fileExpire && T.files.length ? '<p class="tk-fwarn">⚠️ このタスクは完了したので、ファイルは <b>' + esc(fmtDue(T.fileExpire)) + '</b> に自動で消えます。大事なものはダウンロードしておいてください。</p>'
@@ -1728,7 +1741,7 @@
     }
     var foot = t.canEdit ? '<div class="row tk-sec"><button class="small danger" data-act="del">削除</button><span class="spacer"></span><button data-act="edit">内容を直す</button></div>'
       : '<p class="hint tk-sec">' + (t.canDone ? '内容を変えられるのは、指示した人（' + esc(t.creatorName) + 'さん）だけです。' : 'このタスクは見るだけです。') + '</p>';
-    $('tkDialogBody').innerHTML = head + rows + status + notes + files + foot + '<div class="msg" id="tkMsg"></div>';
+    $('tkDialogBody').innerHTML = head + rows + status + notes + contact + files + foot + '<div class="msg" id="tkMsg"></div>';
   }
 
   // ---- 登録・編集フォーム ----
@@ -1872,6 +1885,17 @@
       var txt = $('tkNoteText').value.trim();
       if (!txt) { setMsg('tkMsg', '連絡の内容を入れてください'); return; }
       call('apiTaskNote', [state.token, T.open.id, txt], function () { reopen(); }, 'tkMsg');
+    }
+    if (a === 'contact') {
+      var ct = $('tkContactText').value.trim();
+      if (!ct) { setMsg('tkMsg', '連絡の内容を入れてください'); return; }
+      b.disabled = true;
+      call('apiTaskContact', [state.token, T.open.id, ct], function (res) {
+        var miss = (res.mmMissing || []).length ? '（' + res.mmMissing.join('・') + 'さんは Mattermost のユーザー名が未設定のため、お知らせは届きません）' : '';
+        openTask(T.open.id);
+        setTimeout(function () { setMsg('tkMsg', (res.to || []).join('・') + 'さんに送りました' + miss, miss ? 'error' : 'info'); }, 500);
+      }, 'tkMsg');
+      setTimeout(function () { b.disabled = false; }, 1500);
     }
     if (a === 'del') {
       var tt = T.open;
