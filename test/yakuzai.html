@@ -215,10 +215,10 @@ async function boot() {
 }
 /* ===== 画面の切り替え ===== */
 const VIEWS = [['find', '在庫をさがす', () => true], ['ask', '臨時薬を申請', () => S.me.canAsk], ['list', '承認・発注', () => true], ['move', '出し入れ', () => S.me.staff],
-  ['count', '棚卸', () => S.me.staff], ['drugs', '薬剤の登録', () => S.me.staff], ['conf', '設定', () => S.me.admin]];
+  ['count', '棚卸', () => S.me.staff], ['drugs', '薬剤の登録', () => S.me.staff], ['groups', '成分の確認', () => S.me.canGroup], ['conf', '設定', () => S.me.admin]];
 const todo = () => ITEMS.filter(x => x.myTurn || (S.me.staff && x.canOrder)).length;
 function drawNav() { $('nav').replaceChildren(...VIEWS.filter(v => v[2]()).map(v => h('button', { type: 'button', 'aria-current': v[0] === V ? 'page' : null, onclick: () => go(v[0]) }, v[1], v[0] === 'list' && todo() ? h('span.n', String(todo())) : ''))); }
-function go(v, arg) { V = v; drawNav(); const m = $('main'); m.replaceChildren(); ({ find, ask, list, move, count, drugs, conf })[v](m, arg); scrollTo(0, 0); }
+function go(v, arg) { V = v; drawNav(); const m = $('main'); m.replaceChildren(); ({ find, ask, list, move, count, drugs, groups, conf })[v](m, arg); scrollTo(0, 0); }
 function basePick(on) { return h('select', { 'aria-label': '拠点', onchange: e => { BASE = e.target.value; store.set('yk_base', BASE); on(); } }, S.config.bases.map((b, i) => h('option', { value: b.name, selected: b.name === BASE }, b.name + (i ? '（麻薬だけ）' : '')))); }
 /* ===== 薬のカード ===== */
 const HOW = { name: null, same: ['same', '同じ成分'], near: ['near', '組成が近い（同じではない）'] };
@@ -268,7 +268,7 @@ function find(m) {
 function groupBy(a, f) { const m = new Map(); a.forEach(x => { const k = f(x); m.has(k) ? m.get(k).push(x) : m.set(k, [x]); }); return [...m]; }
 function groupMark(d, after) {
   if (!d.gkey) return null;
-  return h('div.sub', { style: 'grid-column:1/-1' }, d.groupOk ? '成分のまとまり：' + d.groupOk + ' 先生が確認済み' : '成分のまとまり：下書き（医師の確認前）　', !d.groupOk && S.me.canGroup && h('button.btn.g.s', { type: 'button', onclick: act(async () => { S.drugs = (await api('api_yk_group_ok', d.gkey)).drugs; toast('確認済みにしました'); after(); }) }, 'このまとまりでよい'));
+  return h('div.sub', { style: 'grid-column:1/-1' }, d.groupOk ? '同じ成分の分け方：' + d.groupOk + ' さんが確認済み' : '同じ成分の分け方：先生の確認待ち　', !d.groupOk && S.me.canGroup && h('button.btn.g.s', { type: 'button', onclick: act(async () => { S.drugs = (await api('api_yk_group_ok', d.gkey)).drugs; toast('確認済みにしました'); after(); }) }, 'この分け方でよい'));
 }
 async function reload() { S = await api('api_yk_load'); ITEMS = await items(); drawNav(); }
 /* ===== 薬を選ぶ欄（候補つき） ===== */
@@ -514,6 +514,15 @@ async function importList(files) {
       const b = uid(); for (let i = 0; i < rows.length; i += 500) { await api('api_yk_list_put', b, rows.slice(i, i + 500)); toast('送っています… ' + Math.min(100, Math.round((i + 500) / rows.length * 100)) + '%'); }
       const r = await api('api_yk_list_done', b, rows.length, files.map(f => f.name).join('、')); S.list = r.list; S.drugs = r.drugs; toast(r.list.n.toLocaleString() + ' 件に入れ替えました。成分が分からない薬剤：' + r.noGeneric + ' 品'); go('drugs'); });
   } catch (e) { toast(e.message, true); }
+}
+/* ===== 成分の確認（理事・拠点の先生） ===== */
+function groups(m) {
+  const gs = groupBy(S.drugs.filter(d => d.gkey), d => d.gkey).filter(g => g[1].length > 1), wait = gs.filter(g => !g[1][0].groupOk), done = gs.filter(g => g[1][0].groupOk);
+  const card = ([k, ds]) => h('div.card', { 'data-g': k }, h('div', h('b.nm', ds[0].generic), '　', ds[0].sim ? h('span.tag.near', '組成が近い（同じではない）') : h('span.tag.same', '同じ成分'), '　', ds[0].groupOk && h('span.tag.ok', ds[0].groupOk + ' さんが確認済み')),
+    h('ul', { style: 'margin:8px 0' }, ds.map(d => h('li', d.name + ' ' + d.spec, h('span.sub', '　' + [d.form, d.maker].filter(Boolean).join('　'))))),
+    !ds[0].groupOk && h('button.btn', { type: 'button', onclick: act(async () => { S.drugs = (await api('api_yk_group_ok', k)).drugs; toast(ds[0].generic + ' を確認済みにしました'); const y = scrollY; go('groups'); scrollTo(0, y); }) }, 'この分け方でよい'));
+  m.append(h('p.note', '同じ成分の薬を、名前が違っても検索で出せるように分けてあります。並んでいる薬が「同じ成分」「組成が近い」で合っているかを見て、よければ押してください。代わりに使ってよいという意味ではありません。違っているときは、押さずに事務へ（「薬剤の登録」で成分を直します）。'),
+    h('h2', '確認待ち（' + wait.length + '）'), ...(wait.length ? wait.map(card) : [h('p.sub', 'ありません。')]), done.length ? h('details', h('summary', '確認済み（' + done.length + '）'), done.map(card)) : '');
 }
 /* ===== 7 設定 ===== */
 function conf_(x) { return JSON.parse(JSON.stringify(x)); }
