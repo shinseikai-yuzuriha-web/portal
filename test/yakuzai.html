@@ -54,7 +54,7 @@ label.f>*{display:block;margin-top:3px;color:var(--fg);font-weight:400;font-size
 .qty small{display:block;color:var(--sub);font-size:12px}
 .lots{grid-column:1/-1;font-size:14px;color:var(--sub);display:flex;flex-wrap:wrap;gap:2px 18px;font-variant-numeric:tabular-nums}
 .tag{display:inline-block;font-size:12px;font-weight:700;border-radius:5px;padding:1px 7px;margin:0 4px 2px 0;background:var(--line);vertical-align:2px}
-.tag.near,.tag.wa{background:var(--wa-s);color:var(--wa)}.tag.same,.tag.ok{background:var(--ok-s);color:var(--ok)}.sum span{white-space:nowrap}@media (max-width:480px){.sum>div>span{font-size:11px}}.tag.eff{background:var(--ac-s);color:var(--ac)}h2.ef{margin-top:28px;padding-bottom:4px;border-bottom:2px solid var(--ac)}h3.gn,h3.en{font-size:15px;margin:14px 0 4px}h3.gn{font-weight:600}.en{font-weight:700;margin:8px 0 2px}.gin{border-top:1px solid var(--line);padding:10px 0 6px}.gin ul{margin:4px 0}.rel.fx{margin-top:8px;background:var(--ac-s);border-color:var(--ac)}.tag.nar{background:var(--nar-s);color:var(--nar)}.tag.ng{background:var(--ng-s);color:var(--ng)}.tag.ac{background:var(--ac-s);color:var(--ac)}
+.tag.near,.tag.wa{background:var(--wa-s);color:var(--wa)}.tag.same,.tag.ok{background:var(--ok-s);color:var(--ok)}.sum span{white-space:nowrap}@media (max-width:480px){.sum>div>span{font-size:11px}}.tag.eff{background:var(--ac-s);color:var(--ac)}h2.efb,h3.efb,.efb{display:flex;justify-content:space-between;align-items:center;gap:12px;background:var(--ac);color:var(--card);font-size:21px;font-weight:700;line-height:1.35;border-radius:10px;padding:11px 16px;margin:32px 0 10px}.efb span{font-size:14px;color:inherit;white-space:nowrap}.card.ec{padding-top:0;overflow:hidden}.card>.efb{margin:0 -40px 12px;padding:11px 40px;border-radius:0}@media (max-width:560px){h2.efb,h3.efb,.efb{font-size:19px}}.rel .efb{font-size:16px;padding:6px 10px;margin:10px 0 4px;border-radius:6px}.eft{font-size:14px;font-weight:700;color:var(--ac)}h2.ef{margin-top:28px}h3.gn,h3.en{font-size:15px;margin:14px 0 4px}h3.gn{font-weight:600}.en{font-weight:700;margin:8px 0 2px}.gin{border-top:1px solid var(--line);padding:10px 0 6px}.gin ul{margin:4px 0}.rel.fx{margin-top:8px;background:var(--ac-s);border-color:var(--ac)}.tag.nar{background:var(--nar-s);color:var(--nar)}.tag.ng{background:var(--ng-s);color:var(--ng)}.tag.ac{background:var(--ac-s);color:var(--ac)}
 .note{border-radius:8px;padding:10px 12px;background:var(--ac-s);font-size:14px;margin-bottom:12px}
 .note.wa{background:var(--wa-s);color:var(--wa)}.note.ng{background:var(--ng-s);color:var(--ng)}
 .tw{overflow-x:auto;background:var(--card);border:1px solid var(--line);border-radius:10px;margin-bottom:12px}
@@ -239,7 +239,7 @@ function drugCard(d, how, extra) {
   const lots = st.flatMap(b => lotsOf(d, b).map(l => [st.length > 1 ? b + '　' : '', l]));
   return h('div.card.dr', { 'data-drug': d.id },
     h('div', h('div', how && HOW[how] && h('span.tag.' + HOW[how][0], HOW[how][1]), isNar(d) && h('span.tag.nar', '麻薬'), d.reg && !isNar(d) && h('span.tag', d.reg), !d.jobi && h('span.tag' + (isLast(d) ? '.wa' : ''), kindOf(d)), low.map(b => h('span.tag.ng', (st.length > 1 ? b + '：' : '') + '定数 ' + d.mins[b] + ' を下回っています'))),
-      h('b.nm', d.name), ' ', d.spec, h('div.sub', [d.shelf && '棚：' + d.shelf, d.effect && '効果：' + d.effect, d.generic ? '成分：' + d.generic : '成分：未登録', d.form, d.maker].filter(Boolean).join('　'))),
+      h('b.nm', d.name), ' ', d.spec, how && d.effect && h('div.eft', d.effect), h('div.sub', [d.shelf && '棚：' + d.shelf, d.generic ? '成分：' + d.generic : '成分：未登録', d.form, d.maker].filter(Boolean).join('　'))),
     st.length > 1 ? h('div.qty', st.map(b => h('div', h('small', { style: 'display:inline' }, b + '　'), num(stock(d, b))))) : h('div.qty' + (q === 0 ? '.z' : ''), num(q, 1)),
     lots.length ? h('div.lots', lots.map(([w, l]) => h('span', w + (l.exp && l.exp < T ? '⚠ 期限切れ ' : l.exp && l.exp < addDay(T, 90) ? '⚠ もうすぐ ' : '') + (l.exp ? '期限 ' : '') + fmtExp(l.exp) + (l.lot ? '　' + l.lot : '') + (l.qty == null ? '' : '　' + l.qty + d.unit)))) : null, extra);
 }
@@ -255,7 +255,7 @@ function find(m) {
     if (half(s).length < 2) {
       const lim = addDay(today(), 90), f = fl.value;
       const ds = S.drugs.filter(d => (!ef.value || d.effect === ef.value) && (!f || (f === 'need' && storesOf(d).some(b => need(d, b))) || (f === 'un' && storesOf(d).some(b => stock(d, b) == null)) || (f === 'last' && isLast(d)) || (f === 'exp' && storesOf(d).some(b => lotsOf(d, b).some(l => l.exp && l.exp <= lim)))));
-      out.replaceChildren(h('p.sub', ds.length + ' 品'), ...byEffect(ds).flatMap(([c, x]) => [h('h2.ef', c || NOEFF, h('span.sub', '　' + x.length + ' 品')), ...byGen(x).flatMap(([g, y]) => [h('h3.gn', g || '成分なし'), ...y.map(d => drugCard(d))])]));
+      out.replaceChildren(h('p.sub', ds.length + ' 品'), ...byEffect(ds).flatMap(([c, x]) => [h('h2.efb', c || NOEFF, h('span', x.length + ' 品')), ...byGen(x).flatMap(([g, y]) => [h('h3.gn', g || '成分なし'), ...y.map(d => drugCard(d))])]));
       if (!S.drugs.length) out.replaceChildren(h('div.note', S.me.staff ? 'まだ薬剤が入っていません。「薬剤の登録」から CSV を取り込んでください。' : 'まだ薬剤が登録されていません。'));
       return;
     }
@@ -272,7 +272,7 @@ function find(m) {
       }
       if (hit.length && !nm.length && !al.length && !fx.some(x => key2(x[0].effect).includes(key2(s)))) kids.push(h('div.note.wa', '「' + s + '」と同じ成分の薬は、うちの一覧にありません。効果が同じ薬はあります。'));
       if (fx.length) kids.push(h('h2.ef', '効果が同じ薬（成分は違います）'), h('div.note.wa', '成分が違う薬です。代わりに使えるかは、必ず医師・薬剤師が決めてください。'),
-        ...byEffect(fx.map(x => x[0])).flatMap(([c, x]) => [h('h3.en', c + '　' + x.length + ' 品'), ...byGen(x).flatMap(([g, y]) => [h('h3.gn', g || '成分なし'), ...y.map(d => drugCard(d))])]));
+        ...byEffect(fx.map(x => x[0])).flatMap(([c, x]) => [h('h3.efb', c, h('span', x.length + ' 品')), ...byGen(x).flatMap(([g, y]) => [h('h3.gn', g || '成分なし'), ...y.map(d => drugCard(d))])]));
       const ns = r.names.filter(x => x.src === 'list');
       if (ns.length) kids.push(h('details', h('summary.sub', '薬価の一覧で合う名前（' + ns.length + (ns.length >= 30 ? '件以上' : '件') + '）'), h('div.tw', h('table', h('tr', ['品名', '成分', '規格', 'メーカー'].map(t => h('th', t))), ns.map(x => h('tr', [x.name, x.generic, x.spec, x.maker].map(t => h('td', t))))))));
       out.replaceChildren(...kids);
@@ -379,7 +379,7 @@ function relBox(all, base) {
   const rows = rowsOf(all.filter(x => x[1] !== 'eff')), fx = rowsOf(all.filter(x => x[1] === 'eff')), have = rows.some(r => top(r) > 0), out = h('div');
   if (rows.length) out.append(h('div.rel', h('b', have ? 'うちに、似た薬があります。これで足りませんか？' : 'うちで置いている、似た薬があります。棚にあるか、先に確かめてください（在庫の数はまだ入っていません）'), rows.map(row)));
   if (fx.length) out.append(h('div.rel.fx', h('b', '効果が同じ薬（成分は違います）'), h('div.sub', '代わりに使えるかは、医師・薬剤師が決めます。'), byEffect(fx.map(r => r[0])).map(([c]) => { const x = fx.filter(r => r[0].effect === c);
-    return [h('div.en', c + '　' + x.length + ' 品'), ...x.slice(0, 4).map(row), x.length > 4 && h('details', h('summary', 'あと ' + (x.length - 4) + ' 品を見る'), x.slice(4).map(row))]; })));
+    return [h('div.efb', c, h('span', x.length + ' 品')), ...x.slice(0, 4).map(row), x.length > 4 && h('details', h('summary', 'あと ' + (x.length - 4) + ' 品を見る'), x.slice(4).map(row))]; })));
   return out;
 }
 function dialog(title, body, yes, on, cls) {
@@ -591,7 +591,7 @@ function groups(m) {
     S.me.canGroup && h('button.btn.g' + (x.kind === 'eff' ? '' : '.s'), { type: 'button', onclick: () => { const t = h('textarea', { rows: 3, maxLength: 300, placeholder: x.kind === 'eff' ? '例：〇〇は、この効果に入れないでほしい' : '例：〇〇は使う目的が違うので、並べないでほしい' }); t.value = x.note || ''; dialog('直してほしい（' + w + '）：' + x.title, [h('label.f', 'どこを直してほしいか（患者さんのことは書かない）', t)], '事務に伝える', () => send(x.k, 'ng', t.value, '伝えました。事務の画面に出ます')); } }, x.ng ? 'ひとことを書き直す' : '直してほしい'),
     x.ng && S.me.staff && h('button.btn.g.s', { type: 'button', onclick: act(() => send(x.k, 'back', '', '確認待ちに戻しました。先生にもう一度見てもらってください')) }, '直したので、確認待ちに戻す')); };
   const li = (d, fix) => h('li', d.name + ' ' + d.spec, h('span.sub', '　' + [d.form, d.maker].filter(Boolean).join('　')), fix && ['　', h('button.btn.g.s', { type: 'button', onclick: () => drugForm(d, () => go('groups')) }, '効果・成分を直す')]);
-  const card = x => h('div.card', { 'data-g': x.k }, h('div', h('b.nm', x.title), '　', h('span.sub', x.ds.length + ' 品'), '　', mark(x)), ngNote(x), btns(x),
+  const card = x => h('div.card.ec', { 'data-g': x.k }, h('div.efb', x.title, h('span', x.ds.length + ' 品')), h('div', mark(x)), ngNote(x), btns(x),
     byGen(x.ds).map(([g, ds]) => { const n = GN.find(y => y.k === ds[0].gkey), two = n && n.ds.length > 1, away = n ? n.ds.filter(d => d.effect !== x.title) : [];
       return h('div.gin', n && { 'data-g': n.k }, h('div', h('b', g || '成分なし'), '　', two && (ds[0].sim ? h('span.tag.near', '組成が近い（同じではない）') : h('span.tag.same', '同じ成分')), '　', n && mark(n)), n && ngNote(n),
         h('ul', ds.map(d => li(d, S.me.staff && (x.ng || (n && n.ng))))), away.length ? h('p.sub', '同じ成分で、別の効果に入れている薬：' + away.map(d => d.name + ' ' + d.spec + '（' + (d.effect || NOEFF) + '）').join('、')) : '', n && btns(n)); }));
