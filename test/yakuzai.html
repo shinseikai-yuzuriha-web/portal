@@ -77,6 +77,7 @@ tr:last-child td{border-bottom:0}
 tr[hidden]{display:none!important}.cnt td.in,.cnt td.ad{white-space:nowrap}.cnt td.in input{width:90px}.cnt td.nm select{font-size:13px;padding:4px;width:auto;min-height:0}
 @media (max-width:640px){.cnt thead{display:none}.cnt,.cnt tbody{display:block}.cnt tr{display:grid;grid-template-columns:1fr auto auto;gap:2px 10px;align-items:center;padding:10px 4px;border-bottom:1px solid var(--line)}.cnt td{border:0;padding:0;font-size:14px;text-align:left}.cnt td.nm{grid-column:1/-1;font-size:16px}.cnt td[data-l]::before{content:attr(data-l) ' ';color:var(--sub);font-size:12px}.cnt td[data-l]{grid-column:1}.cnt td.in{grid-column:2;grid-row:2/span 3}.cnt td.ad{grid-column:3;grid-row:2/span 3}.cnt td.in input{width:84px;font-size:20px;min-height:48px}}
 .rr{display:grid;grid-template-columns:minmax(76px,auto) 1fr;gap:12px;align-items:center;padding:8px 0;border-top:1px solid var(--line)}.rel>b+.rr{border-top:0}.rq>div{text-align:center;border-radius:8px;padding:5px 8px;background:var(--bg);color:var(--sub);font-size:13px;white-space:nowrap}.rq>div+div{margin-top:4px}.rq>.on{background:var(--ok-s);color:var(--ok);font-size:14px}.rq b{font-size:24px;line-height:1.1;margin-right:3px}.rq small{display:block;font-size:11px}.rn{font-weight:700;font-size:15px;margin-bottom:2px}
+.sum{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin:12px 0}.sum>div{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:8px;text-align:center}.sum b{display:block;font-size:26px;line-height:1.2}.sum span{font-size:13px;color:var(--sub)}.sum .ok b{color:var(--ok)}.sum .ng b{color:var(--ng)}.sum .wa b{color:var(--wa)}
 .rel{border-left:3px solid var(--ok);padding:4px 0 4px 10px;margin:6px 0;font-size:14px}
 .err{color:var(--ng);white-space:pre-wrap;font-weight:700}
 #login{max-width:380px;margin:12vh auto 0;padding:0 16px}
@@ -222,9 +223,11 @@ async function boot() {
 }
 /* ===== 画面の切り替え ===== */
 const VIEWS = [['find', '在庫をさがす', () => true], ['ask', '臨時薬を申請', () => S.me.canAsk], ['list', '承認・発注', () => true], ['move', '出し入れ', () => S.me.staff],
-  ['count', '棚卸', () => S.me.staff], ['drugs', '薬剤の登録', () => S.me.staff], ['groups', '成分の確認', () => S.me.canGroup], ['conf', '設定', () => S.me.admin]];
+  ['count', '棚卸', () => S.me.staff], ['drugs', '薬剤の登録', () => S.me.staff], ['groups', '成分の確認', () => S.me.canGroup || S.me.staff], ['conf', '設定', () => S.me.admin]];
 const todo = () => ITEMS.filter(x => x.myTurn || (S.me.staff && x.canOrder)).length;
-function drawNav() { $('nav').replaceChildren(...VIEWS.filter(v => v[2]()).map(v => h('button', { type: 'button', 'aria-current': v[0] === V ? 'page' : null, onclick: () => go(v[0]) }, v[1], v[0] === 'list' && todo() ? h('span.n', String(todo())) : ''))); }
+/** 先生が「直してほしい」と書いた成分の数 */
+const ngs = () => new Set(S.drugs.filter(d => d.groupNg).map(d => d.gkey)).size;
+function drawNav() { $('nav').replaceChildren(...VIEWS.filter(v => v[2]()).map(v => h('button', { type: 'button', 'aria-current': v[0] === V ? 'page' : null, onclick: () => go(v[0]) }, v[1], v[0] === 'list' && todo() ? h('span.n', String(todo())) : v[0] === 'groups' && S.me.staff && ngs() ? h('span.n', String(ngs())) : ''))); }
 function go(v, arg) { V = v; drawNav(); const m = $('main'); m.replaceChildren(); ({ find, ask, list, move, count, drugs, groups, conf })[v](m, arg); scrollTo(0, 0); }
 function basePick(on) { return h('select', { 'aria-label': '拠点', onchange: e => { BASE = e.target.value; store.set('yk_base', BASE); on(); } }, S.config.bases.map((b, i) => h('option', { value: b.name, selected: b.name === BASE }, b.name + (i ? '（麻薬だけ）' : '')))); }
 /* ===== 薬のカード ===== */
@@ -275,7 +278,7 @@ function find(m) {
 function groupBy(a, f) { const m = new Map(); a.forEach(x => { const k = f(x); m.has(k) ? m.get(k).push(x) : m.set(k, [x]); }); return [...m]; }
 function groupMark(d, after) {
   if (!d.gkey) return null;
-  return h('div.sub', { style: 'grid-column:1/-1' }, d.groupOk ? '同じ成分の分け方：' + d.groupOk + ' さんが確認済み' : '同じ成分の分け方：先生の確認待ち　', !d.groupOk && S.me.canGroup && h('button.btn.g.s', { type: 'button', onclick: act(async () => { S.drugs = (await api('api_yk_group_ok', d.gkey)).drugs; toast('確認済みにしました'); after(); }) }, 'この分け方でよい'));
+  return h('div.sub', { style: 'grid-column:1/-1' }, d.groupNg ? '同じ成分の分け方：' + d.groupNg + ' さんが「直してほしい」' : d.groupOk ? '同じ成分の分け方：' + d.groupOk + ' さんが確認済み' : '同じ成分の分け方：先生の確認待ち　', !d.groupOk && !d.groupNg && S.me.canGroup && h('button.btn.g.s', { type: 'button', onclick: act(async () => { S.drugs = (await api('api_yk_group_ok', d.gkey)).drugs; toast('確認済みにしました'); after(); }) }, 'この分け方でよい'));
 }
 async function reload() { S = await api('api_yk_load'); ITEMS = await items(); drawNav(); }
 /* ===== 薬を選ぶ欄（候補つき） ===== */
@@ -557,12 +560,27 @@ async function importList(files) {
 }
 /* ===== 成分の確認（理事・拠点の先生） ===== */
 function groups(m) {
-  const gs = groupBy(S.drugs.filter(d => d.gkey), d => d.gkey).filter(g => g[1].length > 1), wait = gs.filter(g => !g[1][0].groupOk), done = gs.filter(g => g[1][0].groupOk);
-  const card = ([k, ds]) => h('div.card', { 'data-g': k }, h('div', h('b.nm', ds[0].generic), '　', ds[0].sim ? h('span.tag.near', '組成が近い（同じではない）') : h('span.tag.same', '同じ成分'), '　', ds[0].groupOk && h('span.tag.ok', ds[0].groupOk + ' さんが確認済み')),
-    h('ul', { style: 'margin:8px 0' }, ds.map(d => h('li', d.name + ' ' + d.spec, h('span.sub', '　' + [d.form, d.maker].filter(Boolean).join('　'))))),
-    !ds[0].groupOk && h('button.btn', { type: 'button', onclick: act(async () => { S.drugs = (await api('api_yk_group_ok', k)).drugs; toast(ds[0].generic + ' を確認済みにしました'); const y = scrollY; go('groups'); scrollTo(0, y); }) }, 'この分け方でよい'));
-  m.append(h('p.note', '同じ成分の薬を、名前が違っても検索で出せるように分けてあります。並んでいる薬が「同じ成分」「組成が近い」で合っているかを見て、よければ押してください。代わりに使ってよいという意味ではありません。違っているときは、押さずに事務へ（「薬剤の登録」で成分を直します）。'),
-    h('h2', '確認待ち（' + wait.length + '）'), ...(wait.length ? wait.map(card) : [h('p.sub', 'ありません。')]), done.length ? h('details', h('summary', '確認済み（' + done.length + '）'), done.map(card)) : '');
+  const gs = groupBy(S.drugs.filter(d => d.gkey), d => d.gkey).filter(g => g[1].length > 1 || g[1][0].groupNg), ng = gs.filter(g => g[1][0].groupNg), done = gs.filter(g => g[1][0].groupOk), wait = gs.filter(g => !g[1][0].groupNg && !g[1][0].groupOk);
+  const send = async (k, kind, note, msg) => { S.drugs = (await api('api_yk_group_ok', k, kind, note)).drugs; toast(msg); const y = scrollY; go('groups'); scrollTo(0, y); };
+  const card = ([k, ds]) => { const g = ds[0], fix = g.groupNg && S.me.staff;
+    return h('div.card', { 'data-g': k }, h('div', h('b.nm', g.generic), '　', g.sim ? h('span.tag.near', '組成が近い（同じではない）') : h('span.tag.same', '同じ成分'), '　', g.groupOk && h('span.tag.ok', '✓ ' + g.groupOk + ' さん　' + g.groupAt)),
+      g.groupNg && h('p.note.wa', { style: 'white-space:pre-wrap' }, h('b', g.groupNg + ' さん（' + g.groupAt + '）：'), g.groupNote),
+      h('ul', { style: 'margin:8px 0' }, ds.map(d => h('li', d.name + ' ' + d.spec, h('span.sub', '　' + [d.form, d.maker].filter(Boolean).join('　')), fix && ['　', h('button.btn.g.s', { type: 'button', onclick: () => drugForm(d, () => go('groups')) }, '成分を直す')]))),
+      h('div.bar', S.me.canGroup && !g.groupOk && h('button.btn', { type: 'button', onclick: act(() => send(k, 'ok', '', g.generic + ' を確認済みにしました')) }, 'この分け方でよい'),
+        S.me.canGroup && h('button.btn.g', { type: 'button', onclick: () => { const t = h('textarea', { rows: 3, maxLength: 300, placeholder: '例：〇〇は使う目的が違うので、並べないでほしい' }); t.value = g.groupNote || ''; dialog('直してほしい：' + g.generic, [h('label.f', 'どこを直してほしいか（患者さんのことは書かない）', t)], '事務に伝える', () => send(k, 'ng', t.value, '伝えました。事務の画面に出ます')); } }, g.groupNg ? 'ひとことを書き直す' : '直してほしい'),
+        fix && h('button.btn.g', { type: 'button', onclick: act(() => send(k, 'back', '', '確認待ちに戻しました。先生にもう一度見てもらってください')) }, '直したので、確認待ちに戻す'))); };
+  const inp = h('input', { type: 'file', accept: '.csv,text/csv', hidden: true, onchange: async e => { const f = e.target.files[0]; e.target.value = ''; if (!f) return; try {
+    const R = parseCsv(await readText(f)), H = R[0] || [], c = t => H.indexOf(t); if (c('鍵') < 0 || c('結果') < 0 || c('薬') < 0) throw new Error('「成分の確認の結果」の CSV を選んでください');
+    const L = R.slice(1).map(r => ({ gkey: r[c('鍵')], kind: r[c('結果')] === 'よい' ? 'ok' : 'ng', who: r[c('見た人')], at: r[c('日時')], note: r[c('ひとこと')], drugs: r[c('薬')].split('｜') }));
+    dialog('試し用の結果を引き継ぎますか', [h('p', '先生が見た ' + L.length + ' 組です。入っている薬が試し用と同じ組だけ引き継ぎます。見た人の名前と、引き継いだあなたの名前が残ります。')], '引き継ぐ', async () => { const r = await api('api_yk_groups_import', L); S.drugs = r.drugs; go('groups'); toast(r.n + ' 組を引き継ぎました' + (r.diff ? '。薬の組み合わせが違う ' + r.diff + ' 組は、先生にもう一度見てもらってください' : '') + (r.skipped ? '。もう見てある ' + r.skipped + ' 組はそのまま' : '')); });
+  } catch (x) { toast(x.message, true); } } });
+  m.append(h('p.note', '同じ成分の薬を、名前が違っても検索で出せるように分けてあります。' + (S.me.canGroup ? '並んでいる薬が「同じ成分」「組成が近い」で合っているかを見て、よければ「この分け方でよい」、違うときは「直してほしい」を押してください。代わりに使ってよいという意味ではありません。' : 'ここで、先生が見た結果がわかります。押すのは先生と理事です。')),
+    h('div.sum', { role: 'status' }, [['確認済み', done.length, 'ok'], ['直してほしい', ng.length, 'ng'], ['まだ', wait.length, 'wa']].map(x => h('div.' + x[2], h('b', String(x[1])), h('span', x[0]))), h('div', h('b', String(gs.length)), h('span', '全部'))),
+    S.me.staff ? h('div.bar', h('button.btn.g.s', { type: 'button', onclick: () => {
+      const seen = [...ng, ...done]; if (!seen.length) return toast('まだ、先生が見た組がありません', true);
+      saveCsv([['成分', '鍵', '分け方', '結果', '見た人', '日時', 'ひとこと', '薬'], ...seen.map(([k, ds]) => [ds[0].generic, k, ds[0].sim ? '組成が近い' : '同じ成分', ds[0].groupNg ? '直してほしい' : 'よい', ds[0].groupNg || ds[0].groupOk, ds[0].groupAt, ds[0].groupNote, ds.map(d => d.name + ' ' + d.spec).join('｜')])], '成分の確認の結果'); } }, '結果を CSV に出す'),
+      !IS_TEST && h('button.btn.g.s', { type: 'button', onclick: () => inp.click() }, '試し用の結果を引き継ぐ'), inp) : '',
+    ...(ng.length ? [h('h2', '直してほしい（' + ng.length + '）'), ...ng.map(card)] : []), h('h2', '確認待ち（' + wait.length + '）'), ...(wait.length ? wait.map(card) : [h('p.sub', 'ありません。')]), done.length ? h('details', { open: !S.me.canGroup }, h('summary', '確認済み（' + done.length + '）'), done.map(card)) : '');
 }
 /* ===== 7 設定 ===== */
 function conf_(x) { return JSON.parse(JSON.stringify(x)); }
