@@ -1,0 +1,517 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>臨時薬剤・在庫</title>
+<!-- 臨時薬剤・在庫システム（2026-12-29）。同じファイルを本番と test/ の両方に置く。test/ の下にあるときだけ試し用のデータベースにつながる -->
+<style>
+:root{--bg:#f3f5f6;--card:#fff;--fg:#1c2326;--sub:#5d686d;--line:#dbe1e4;--ac:#00695c;--ac-s:#e0f1ee;--ng:#b3261e;--ng-s:#fcebe9;--wa:#8a5200;--wa-s:#fff3dc;--ok:#1b7a3a;--ok-s:#e4f4e8;--nar:#6a2ba8;--nar-s:#f1e7fb}
+@media (prefers-color-scheme:dark){:root{--bg:#121617;--card:#1b2123;--fg:#e6ebec;--sub:#9ba7ab;--line:#30383b;--ac:#66c7b7;--ac-s:#17342f;--ng:#ff9d94;--ng-s:#3d201d;--wa:#ffcb80;--wa-s:#3a2c14;--ok:#86d19b;--ok-s:#18321f;--nar:#d0aef2;--nar-s:#2e2040}}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.6 "Hiragino Sans","Noto Sans JP","Yu Gothic UI",Meiryo,sans-serif}
+button,input,select,textarea{font:inherit;color:inherit}
+header{background:var(--card);border-bottom:1px solid var(--line);position:sticky;top:0;z-index:20}
+.wrap{max-width:1040px;margin:0 auto;padding:0 16px}
+.top{display:flex;align-items:center;gap:12px;padding-top:10px;flex-wrap:wrap}
+.top h1{font-size:18px;margin:0;flex:1 1 auto}
+.who{font-size:13px;color:var(--sub)}
+nav{display:flex;gap:2px;overflow-x:auto;margin-top:6px}
+nav button{border:0;background:none;padding:10px 12px;min-height:44px;white-space:nowrap;color:var(--sub);border-bottom:3px solid transparent;cursor:pointer;font-weight:600}
+nav button[aria-current=page]{color:var(--ac);border-color:var(--ac)}
+.n{display:inline-block;min-width:20px;padding:0 6px;border-radius:10px;background:var(--ng);color:#fff;font-size:12px;line-height:20px;text-align:center;margin-left:5px}
+@media (prefers-color-scheme:dark){.n{color:#1b2123}}
+#test{background:#a3181f;color:#fff;text-align:center;font-weight:700;font-size:14px;padding:4px}
+main{padding-top:18px;padding-bottom:80px}
+h2{font-size:17px;margin:26px 0 8px}
+h2:first-child{margin-top:0}
+p{margin:0 0 10px}
+.sub{color:var(--sub);font-size:14px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px 16px;margin-bottom:12px}
+.btn{border:1px solid var(--ac);background:var(--ac);color:#fff;border-radius:8px;min-height:44px;padding:8px 18px;font-weight:700;cursor:pointer}
+@media (prefers-color-scheme:dark){.btn{color:#0d1a18}}
+.btn.g{background:var(--card);color:var(--ac)}
+.btn.r{background:var(--card);color:var(--ng);border-color:var(--ng)}
+.btn.s{min-height:36px;padding:4px 12px;font-size:14px}
+.btn:disabled{opacity:.5;cursor:default}
+:focus-visible{outline:3px solid var(--ac);outline-offset:2px}
+input,select,textarea{background:var(--card);border:1px solid #8d999e;border-radius:8px;padding:8px 10px;min-height:44px;width:100%}
+input[type=checkbox],input[type=radio]{width:20px;min-height:20px;height:20px;margin:0;vertical-align:-4px;accent-color:var(--ac)}
+label.f{display:block;font-size:13px;font-weight:700;color:var(--sub)}
+label.f>*{display:block;margin-top:3px;color:var(--fg);font-weight:400;font-size:16px}
+.row{display:grid;gap:10px;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));margin-bottom:10px}
+.bar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:10px 0}
+.bar select,.bar input{width:auto}
+#q{font-size:20px;min-height:54px}
+.dr{display:grid;grid-template-columns:1fr auto;gap:4px 16px;align-items:start}
+.dr b.nm{font-size:17px}
+.qty{text-align:right;white-space:nowrap}
+.qty b{font-size:24px;font-variant-numeric:tabular-nums}
+.qty.z b{color:var(--ng)}
+.qty small{display:block;color:var(--sub);font-size:12px}
+.lots{grid-column:1/-1;font-size:14px;color:var(--sub);display:flex;flex-wrap:wrap;gap:2px 18px;font-variant-numeric:tabular-nums}
+.tag{display:inline-block;font-size:12px;font-weight:700;border-radius:5px;padding:1px 7px;margin:0 4px 2px 0;background:var(--line);vertical-align:2px}
+.tag.near,.tag.wa{background:var(--wa-s);color:var(--wa)}.tag.same,.tag.ok{background:var(--ok-s);color:var(--ok)}.tag.nar{background:var(--nar-s);color:var(--nar)}.tag.ng{background:var(--ng-s);color:var(--ng)}.tag.ac{background:var(--ac-s);color:var(--ac)}
+.note{border-radius:8px;padding:10px 12px;background:var(--ac-s);font-size:14px;margin-bottom:12px}
+.note.wa{background:var(--wa-s);color:var(--wa)}.note.ng{background:var(--ng-s);color:var(--ng)}
+.tw{overflow-x:auto;background:var(--card);border:1px solid var(--line);border-radius:10px;margin-bottom:12px}
+table{border-collapse:collapse;width:100%;font-size:14px}
+th,td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--line);vertical-align:top}
+th{color:var(--sub);font-size:12px;white-space:nowrap}
+td.r,th.r{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+td input{min-height:40px;min-width:76px}
+tr:last-child td{border-bottom:0}
+.x{text-decoration:line-through;opacity:.6}
+.pick{position:relative}
+.sg{position:absolute;left:0;right:0;top:100%;z-index:15;background:var(--card);border:1px solid var(--line);border-radius:8px;box-shadow:0 8px 24px #0003;max-height:300px;overflow:auto;margin-top:2px}
+.sg button{display:block;width:100%;text-align:left;border:0;border-bottom:1px solid var(--line);background:none;padding:8px 12px;min-height:44px;cursor:pointer}
+.sg button:hover,.sg button:focus{background:var(--ac-s)}
+.sg small{color:var(--sub)}
+.steps{display:flex;flex-wrap:wrap;gap:4px 8px;font-size:13px;margin:6px 0;align-items:center}
+.line{border-top:1px solid var(--line);padding:12px 0}
+.line:first-child{border-top:0;padding-top:0}
+.rel{border-left:3px solid var(--ok);padding:4px 0 4px 10px;margin:6px 0;font-size:14px}
+.err{color:var(--ng);white-space:pre-wrap;font-weight:700}
+#login{max-width:380px;margin:12vh auto 0;padding:0 16px}
+#toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:var(--fg);color:var(--bg);padding:12px 20px;border-radius:8px;z-index:60;max-width:90vw;white-space:pre-wrap}
+#toast.bad{background:#a3181f;color:#fff}
+dialog{border:0;border-radius:12px;background:var(--card);color:var(--fg);padding:20px;width:min(640px,94vw);max-height:90vh;overflow:auto}
+dialog::backdrop{background:#0007}
+#print{display:none}
+@media(max-width:560px){.wrap{padding:0 12px}.card{padding:12px}}
+@media print{
+ body{background:#fff;color:#000}body>*:not(#print){display:none!important}#print{display:block;font-size:11pt}
+ @page{size:A4;margin:14mm}
+ #print table{font-size:10.5pt}#print th,#print td{border:1px solid #000;color:#000}
+ #print h1{text-align:center;font-size:20pt;letter-spacing:.4em;margin:0 0 6mm}
+ .ph{display:flex;justify-content:space-between;gap:10mm;margin-bottom:6mm}.ph .to{font-size:14pt;font-weight:700;border-bottom:1px solid #000}
+}
+</style>
+</head>
+<body>
+<div id="test" hidden>試し用（本番ではありません）</div>
+<section id="login" hidden>
+  <h1 style="font-size:22px">臨時薬剤・在庫</h1>
+  <p class="sub">申請・タスク・日報と同じ ID・PW で入ります。</p>
+  <form id="lf" class="card">
+    <label class="f">ID<input id="lid" autocomplete="username" autocapitalize="off"></label><br>
+    <label class="f">PW<input id="lpw" type="password" autocomplete="current-password"></label>
+    <p class="err" id="lerr" role="alert"></p>
+    <button class="btn" style="width:100%">ログイン</button>
+  </form>
+</section>
+<div id="app" hidden>
+  <header><div class="wrap">
+    <div class="top"><h1>臨時薬剤・在庫</h1><span class="who" id="who"></span><button class="btn g s" id="out">ログアウト</button></div>
+    <nav id="nav" aria-label="画面"></nav>
+  </div></header>
+  <main class="wrap" id="main"></main>
+</div>
+<div id="toast" role="status" hidden></div>
+<dialog id="dlg"></dialog>
+<div id="print"></div>
+<script>
+'use strict';
+/* ===== 接続先。test/ の下に置かれているときだけ試し用 ===== */
+const IS_TEST = /\/test\//.test(location.pathname);
+const PROD = { url: 'https://lzkeaetpykhdrwwwspjy.supabase.co', anon: 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Imx6a2VhZXRweWtoZHJ3d3dzcGp5Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTQyNDM3MTgsImV4cCI6MjEwOTgxOTcxOH0.w_iThhR7s9ZF2R_Co3OIedwdQcsFGSb7WqX4TTTE0uM' };
+const TEST_REF = 'wotcffijcrgkqpyagble';
+let CONF = IS_TEST ? null : PROD;
+/** 試し用の公開キーは、となりの test/shinsei.html（申請の試し用）に入っているものを使う */
+async function site() {
+  if (CONF) return CONF;
+  for (const f of ['shinsei.html', 'tasks.html']) {
+    try {
+      const t = await (await fetch(f)).text();
+      for (const k of t.match(/eyJ[\w-]+\.eyJ[\w-]+\.[\w-]+/g) || []) {
+        const p = JSON.parse(atob(k.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')));
+        if (p.ref === TEST_REF && p.role === 'anon') return CONF = { url: 'https://' + TEST_REF + '.supabase.co', anon: k };
+      }
+    } catch (e) { /* 次のファイルへ */ }
+  }
+  throw new Error('試し用の接続先が見つかりません。test/ に shinsei.html があるか確かめてください');
+}
+/* ===== 小さな部品 ===== */
+const $ = id => document.getElementById(id);
+/** h('div.cls', {onclick, …}, 子…)。文字はいつも textContent で入れる */
+function h(tag, at, ...kids) {
+  const [t, ...cl] = tag.split('.'); const n = document.createElement(t); if (cl.length) n.className = cl.join(' ');
+  if (at && (at.nodeType || typeof at !== 'object' || Array.isArray(at))) { kids.unshift(at); at = null; }
+  for (const k in at || {}) { const v = at[k]; if (v == null || v === false) continue;
+    if (k.startsWith('on')) n[k] = v; else if (k in n && k !== 'list' && k !== 'form') n[k] = v; else n.setAttribute(k, v === true ? '' : v); }
+  for (const c of kids.flat(3)) if (c != null && c !== false && c !== '') n.append(c);
+  return n;
+}
+let tt; function toast(m, bad) { const t = $('toast'); t.textContent = m; t.className = bad ? 'bad' : ''; t.hidden = false; clearTimeout(tt); tt = setTimeout(() => t.hidden = true, bad ? 7000 : 3500); }
+const store = { get(k) { try { return sessionStorage.getItem(k); } catch (e) { return null; } }, set(k, v) { try { v == null ? sessionStorage.removeItem(k) : sessionStorage.setItem(k, v); } catch (e) {} } };
+const TK = IS_TEST ? 'yk_test_token' : 'yk_token';
+let TOKEN = store.get(TK) || '';
+async function rpc(fn, ...args) {
+  const c = await site(); let r;
+  try { r = await fetch(c.url + '/rest/v1/rpc/' + fn, { method: 'POST', headers: { 'Content-Type': 'application/json', apikey: c.anon, Authorization: 'Bearer ' + c.anon }, body: JSON.stringify({ a: args }) }); }
+  catch (e) { throw new Error('つながりませんでした。通信を確かめて、もう一度お試しください'); }
+  const j = await r.json().catch(() => null);
+  if (!r.ok) throw new Error('サーバーでエラーになりました（' + r.status + '）' + (r.status === 404 ? '：データベースに yakuzai.sql がまだ入っていないようです' : ''));
+  return j;
+}
+/** ログインの鍵つき。ok でなければ Error（needsConfirm だけは返す） */
+async function api(fn, ...args) {
+  const j = await rpc(fn, TOKEN, ...args);
+  if (j && j.ok) return j;
+  if (j && j.relogin) { showLogin(j.message); throw new Error(j.message); }
+  if (j && j.needsConfirm) return j;
+  throw new Error((j && j.message) || 'エラーになりました');
+}
+/** ボタンを押しているあいだ止めて、エラーは下に出す */
+function act(fn) { return async ev => { const b = ev.currentTarget; if (b.disabled) return; b.disabled = true; try { await fn(b); } catch (e) { toast(e.message, true); } finally { b.disabled = false; } }; }
+const today = () => new Date(Date.now() + 9 * 3600e3).toISOString().slice(0, 10);
+const addDay = (d, n) => { const x = new Date(d + 'T00:00:00Z'); x.setUTCDate(x.getUTCDate() + n); return x.toISOString().slice(0, 10); };
+const uid = () => Array.from(crypto.getRandomValues(new Uint8Array(12)), x => x.toString(16).padStart(2, '0')).join('');
+const fmtExp = e => e ? e.slice(0, 7).replace('-', '/') : '期限不明';
+const half = s => String(s == null ? '' : s).normalize('NFKC').trim();
+/** 期限の書き方のゆれ（2028.10、2027/9、2029/06/30）→ YYYY-MM-DD。日がなければ月末。読めなければ null、空は '' */
+function parseExp(s) {
+  s = half(s); if (!s) return '';
+  const m = s.match(/^(20\d\d)[.\/\-年 ]*(\d{1,2})(?:[.\/\-月 ]+(\d{1,2}))?[日月]?$/); if (!m) return null;
+  const y = +m[1], mo = +m[2]; if (mo < 1 || mo > 12) return null;
+  const last = new Date(Date.UTC(y, mo, 0)).getUTCDate(), d = m[3] ? +m[3] : last; if (d < 1 || d > last) return null;
+  return y + '-' + String(mo).padStart(2, '0') + '-' + String(d).padStart(2, '0');
+}
+/* ===== 状態 ===== */
+let S = null, V = 'find', ITEMS = [], BASE = store.get('yk_base') || '';
+const D = id => S.drugs.find(d => d.id === id);
+const lotsOf = (d, b) => d.lots.filter(l => l.base === b);
+/** 在庫の数：null ＝ まだ数えていない */
+function stock(d, b) { const c = lotsOf(d, b).filter(l => l.qty != null); if (c.length) return c.reduce((a, l) => a + l.qty, 0); return d.counted.includes(b) ? 0 : null; }
+const isNar = d => /麻薬/.test(d.reg);
+/** 在庫限り＝仕入れはしないが、あるだけ使ってなくしたい薬。区分の名前で見分ける */
+const LAST = '在庫限り', isLast = d => !d.jobi && (d.cat || '').startsWith(LAST), kindOf = d => d.jobi ? '常備' : isLast(d) ? LAST : '臨時', NOTJOBI = /臨時|在庫限り|いいえ|×/;
+const need = (d, b) => { const q = stock(d, b), m = d.mins[b]; return d.jobi && m != null && q != null && q < m; };
+/* ===== ログイン ===== */
+function showLogin(msg) { TOKEN = ''; store.set(TK, null); $('app').hidden = true; $('login').hidden = false; $('lerr').textContent = msg || ''; if ($('dlg').open) $('dlg').close(); $('lid').focus(); }
+$('lf').onsubmit = async ev => {
+  ev.preventDefault(); const b = ev.target.querySelector('button'); b.disabled = true; $('lerr').textContent = '';
+  try {
+    const r = await rpc('api_login', $('lid').value.trim(), $('lpw').value);
+    if (!r.ok) throw new Error(r.message);
+    if (r.me.mustChange) throw new Error('最初に、申請のページで PW を変えてから、もう一度ログインしてください');
+    TOKEN = r.token; store.set(TK, TOKEN); $('lpw').value = ''; await boot();
+  } catch (e) { $('lerr').textContent = e.message; } finally { b.disabled = false; }
+};
+$('out').onclick = async () => { const t = TOKEN; showLogin(); try { await rpc('api_logout', t); } catch (e) {} };
+const items = async () => (await api('api_rinji_list', 60)).items.map(x => ({ ...x, canOrder: x.status === '承認' && !x.order }));
+async function boot() {
+  S = await api('api_yk_load'); ITEMS = await items();
+  if (!S.config.bases.some(b => b.name === BASE)) BASE = S.config.bases[0].name;
+  $('login').hidden = true; $('app').hidden = false; $('who').textContent = S.me.name + ' さん'; go(V);
+}
+/* ===== 画面の切り替え ===== */
+const VIEWS = [['find', '在庫をさがす', () => true], ['ask', '臨時薬を申請', () => S.me.staff], ['list', '承認・発注', () => true], ['move', '出し入れ', () => S.me.staff],
+  ['count', '棚卸', () => S.me.staff], ['drugs', '薬剤の登録', () => S.me.staff], ['conf', '設定', () => S.me.admin]];
+const todo = () => ITEMS.filter(x => x.myTurn || (S.me.staff && x.canOrder)).length;
+function drawNav() { $('nav').replaceChildren(...VIEWS.filter(v => v[2]()).map(v => h('button', { type: 'button', 'aria-current': v[0] === V ? 'page' : null, onclick: () => go(v[0]) }, v[1], v[0] === 'list' && todo() ? h('span.n', String(todo())) : ''))); }
+function go(v, arg) { V = v; drawNav(); const m = $('main'); m.replaceChildren(); ({ find, ask, list, move, count, drugs, conf })[v](m, arg); scrollTo(0, 0); }
+function basePick(on) { return h('select', { 'aria-label': '拠点', onchange: e => { BASE = e.target.value; store.set('yk_base', BASE); on(); } }, S.config.bases.map(b => h('option', { value: b.name, selected: b.name === BASE }, b.name))); }
+/* ===== 薬のカード ===== */
+const HOW = { name: null, same: ['same', '同じ成分'], near: ['near', '組成が近い（同じではない）'] };
+function drugCard(d, how, extra) {
+  const q = stock(d, BASE), T = today(), others = S.config.bases.filter(b => b.name !== BASE).map(b => [b.name, stock(d, b.name)]).filter(x => x[1]);
+  const lots = lotsOf(d, BASE);
+  return h('div.card.dr', { 'data-drug': d.id },
+    h('div', h('div', how && HOW[how] && h('span.tag.' + HOW[how][0], HOW[how][1]), isNar(d) && h('span.tag.nar', '麻薬'), d.reg && !isNar(d) && h('span.tag', d.reg), !d.jobi && h('span.tag' + (isLast(d) ? '.wa' : ''), kindOf(d)), need(d, BASE) && h('span.tag.ng', '定数 ' + d.mins[BASE] + ' を下回っています')),
+      h('b.nm', d.name), ' ', d.spec, h('div.sub', [d.generic ? '成分：' + d.generic : '成分：未登録', d.form, d.maker].filter(Boolean).join('　'))),
+    h('div.qty' + (q === 0 ? '.z' : ''), q == null ? h('span.tag.wa', '数は未入力') : [h('b', String(q)), ' ' + d.unit], h('small', others.map(o => o[0] + '：' + o[1] + d.unit).join(' / '))),
+    lots.length ? h('div.lots', lots.map(l => h('span', (l.exp && l.exp < T ? '⚠ 期限切れ ' : l.exp && l.exp < addDay(T, 90) ? '⚠ もうすぐ ' : '') + (l.exp ? '期限 ' : '') + fmtExp(l.exp) + (l.lot ? '　' + l.lot : '') + (l.qty == null ? '' : '　' + l.qty + d.unit)))) : null, extra);
+}
+/* ===== 1 在庫をさがす ===== */
+let findT;
+function find(m) {
+  const q = h('input', { id: 'q', type: 'search', placeholder: '薬の名前・成分（例：カロナール、ソルデム3A）', 'aria-label': '薬をさがす' }), out = h('div', { 'aria-live': 'polite' });
+  const fl = h('select', { 'aria-label': 'しぼりこみ', onchange: () => run() }, [['', '全部'], ['need', '定数を下回っている'], ['exp', '期限が90日以内・期限切れ'], ['un', '数が未入力'], ['last', '在庫限り（仕入れなし・使い切る薬）']].map(x => h('option', { value: x[0] }, x[1])));
+  let seq = 0;
+  const run = async () => {
+    const me = ++seq, s = q.value.trim(); fl.hidden = !!s;
+    if (half(s).length < 2) {
+      const lim = addDay(today(), 90), f = fl.value;
+      const ds = S.drugs.filter(d => !f || (f === 'need' && need(d, BASE)) || (f === 'un' && stock(d, BASE) == null) || (f === 'last' && isLast(d)) || (f === 'exp' && lotsOf(d, BASE).some(l => l.exp && l.exp <= lim)));
+      out.replaceChildren(h('p.sub', ds.length + ' 品'), ...groupBy(ds, d => d.cat || 'その他').flatMap(([c, x]) => [h('h2', c), ...x.map(d => drugCard(d))]));
+      if (!S.drugs.length) out.replaceChildren(h('div.note', S.me.staff ? 'まだ薬剤が入っていません。「薬剤の登録」から CSV を取り込んでください。' : 'まだ薬剤が登録されていません。'));
+      return;
+    }
+    try {
+      const r = await api('api_yk_search', s); if (me !== seq) return;
+      const hit = r.hits.map(x => [D(x.id), x.how]).filter(x => x[0]), rank = { name: 0, same: 1, near: 2 };
+      hit.sort((a, b) => rank[a[1]] - rank[b[1]] || (stock(b[0], BASE) || 0) - (stock(a[0], BASE) || 0));
+      const nm = hit.filter(x => x[1] === 'name'), al = hit.filter(x => x[1] !== 'name'), kids = [];
+      if (!hit.length) kids.push(h('div.note.wa', '「' + s + '」と、同じ成分の薬は、うちの一覧にありません。', r.names.length ? '' : S.list ? '名前を短くして試してください。' : '（薬価の一覧をまだ取り込んでいないため、対応表にない薬は成分が分かりません）'));
+      if (nm.length) kids.push(h('h2', '名前が合う薬'), ...nm.map(x => drugCard(...x)));
+      if (al.length) {
+        kids.push(h('h2', nm.length ? '成分が同じ・近い薬' : '「' + s + '」という名前の薬はありませんが、成分が同じ・近い薬があります'), h('div.note.wa', '剤形・規格・濃度が違うことがあります。代わりに使えるかは、医師・薬剤師が決めてください。'));
+        for (const x of al) kids.push(drugCard(...x, groupMark(x[0], run)));
+      }
+      const ns = r.names.filter(x => x.src === 'list');
+      if (ns.length) kids.push(h('details', h('summary.sub', '薬価の一覧で合う名前（' + ns.length + (ns.length >= 30 ? '件以上' : '件') + '）'), h('div.tw', h('table', h('tr', ['品名', '成分', '規格', 'メーカー'].map(t => h('th', t))), ns.map(x => h('tr', [x.name, x.generic, x.spec, x.maker].map(t => h('td', t))))))));
+      out.replaceChildren(...kids);
+    } catch (e) { if (me === seq) out.replaceChildren(h('p.err', e.message)); }
+  };
+  q.oninput = () => { clearTimeout(findT); findT = setTimeout(run, 250); };
+  m.append(q, h('div.bar', '拠点', basePick(run), fl, h('button.btn.g.s', { type: 'button', onclick: act(async () => { await reload(); run(); }) }, '最新にする')), out); run(); q.focus({ preventScroll: true });
+}
+function groupBy(a, f) { const m = new Map(); a.forEach(x => { const k = f(x); m.has(k) ? m.get(k).push(x) : m.set(k, [x]); }); return [...m]; }
+function groupMark(d, after) {
+  if (!d.gkey) return null;
+  return h('div.sub', { style: 'grid-column:1/-1' }, d.groupOk ? '成分のまとまり：' + d.groupOk + ' 先生が確認済み' : '成分のまとまり：下書き（医師の確認前）　', !d.groupOk && S.me.canGroup && h('button.btn.g.s', { type: 'button', onclick: act(async () => { S.drugs = (await api('api_yk_group_ok', d.gkey)).drugs; toast('確認済みにしました'); after(); }) }, 'このまとまりでよい'));
+}
+async function reload() { S = await api('api_yk_load'); ITEMS = await items(); drawNav(); }
+/* ===== 薬を選ぶ欄（候補つき） ===== */
+function picker(val, { own, onText, onPick }) {
+  const box = h('div.pick'), sg = h('div.sg', { hidden: true }), inp = h('input', { value: val || '', placeholder: own ? '薬の名前・別の名前' : '例：エルネオパNF2号輸液', autocomplete: 'off', 'aria-label': '薬品名' }); let t, seq = 0;
+  const close = () => { sg.hidden = true; };
+  inp.oninput = () => {
+    if (onText) onText(inp.value); clearTimeout(t); const me = ++seq;
+    if (half(inp.value).length < 2) return close();
+    t = setTimeout(async () => {
+      try {
+        const r = await api('api_yk_search', inp.value); if (me !== seq) return;
+        const bs = r.hits.slice(0, 15).map(x => [D(x.id), x.how]).filter(x => x[0] && (own || x[1] === 'name')).map(([d, how]) => h('button', { type: 'button', onclick: () => { ++seq; inp.value = d.name; close(); onPick(d); } }, d.name + ' ' + d.spec, h('br'), h('small', (how !== 'name' ? HOW[how][1] + '　' : '') + '在庫 ' + (stock(d, BASE) == null ? '未入力' : stock(d, BASE) + d.unit))));
+        if (!own) r.names.filter(x => x.src === 'list').slice(0, 15).forEach(x => bs.push(h('button', { type: 'button', onclick: () => { ++seq; inp.value = x.name; close(); onPick({ name: x.name, spec: x.spec }); } }, x.name + ' ' + x.spec, h('br'), h('small', x.generic + '　' + x.maker))));
+        sg.replaceChildren(...bs); sg.hidden = !bs.length;
+      } catch (e) { close(); }
+    }, 250);
+  };
+  inp.onkeydown = e => { if (e.key === 'Escape') close(); }; box.addEventListener('focusout', e => { if (!box.contains(e.relatedTarget)) setTimeout(close, 150); });
+  box.append(inp, sg); box.input = inp; return box;
+}
+/* ===== 2 臨時薬を申請 ===== */
+const newLine = () => ({ name: '', spec: '', qty: '1', unit: '箱', price: '', patientId: '', reason: '', drugId: '' });
+let A = null;
+function ask(m) {
+  A = A || { base: BASE, party: '', requester: '', note: '', urgent: false, urgentWhy: '', lines: [newLine()] };
+  const lines = h('div'), route = h('p.sub'), why = h('label.f', '急ぎの理由（必須）', h('input', { value: A.urgentWhy, maxLength: 200, oninput: e => A.urgentWhy = e.target.value }));
+  const drawRoute = () => {
+    const d = S.doctors[A.base];
+    route.textContent = '承認の順番：' + (A.urgent ? '理事長に直通（急ぎ）' : d ? d.name + '（' + A.base + '）→ 理事長' : A.base + ' の承認をする先生が決まっていないので、急ぎでなければ申請できません。理事に「設定」で決めてもらってください'); route.className = A.urgent || d ? 'sub' : 'note wa'; why.hidden = !A.urgent;
+  };
+  const draw = () => lines.replaceChildren(...A.lines.map((L, i) => {
+    const rel = h('div'); let t, seq = 0; const f = (k, lab, at) => h('label.f', lab, h('input', { value: L[k], oninput: e => { L[k] = e.target.value; }, ...at }));
+    const look = () => { clearTimeout(t); const me = ++seq; t = setTimeout(async () => {
+      L.rel = 0; if (half(L.name).length < 2) return rel.replaceChildren();
+      try { const r = await api('api_yk_related', [L.name]); if (me !== seq) return; const ds = r.related[0].map(x => [D(x.id), x.how]).filter(x => x[0]); const have = ds.filter(x => stock(x[0], A.base) > 0 || S.config.bases.some(b => stock(x[0], b.name) > 0)); L.rel = have.length;
+        rel.replaceChildren(relBox(ds, A.base)); } catch (e) { rel.replaceChildren(); } }, 300); };
+    const p = picker(L.name, { onText: v => { L.name = v; L.drugId = ''; look(); }, onPick: d => { L.name = d.name; L.spec = d.spec; L.drugId = d.id || ''; draw(); } });
+    look();
+    return h('div.line', h('label.f', (i + 1) + '. 薬品名', p), rel, h('div.row', { style: 'margin-top:8px' }, f('spec', '規格', { placeholder: '例：1000mL', maxLength: 100 }), f('qty', '数', { inputMode: 'numeric' }), f('unit', '単位', { maxLength: 10 }), f('price', '単価（わかれば）', { inputMode: 'numeric' })),
+      h('div.row', f('patientId', '患者ID（名前は書かない）', { maxLength: 20 }), f('reason', '使う理由', { maxLength: 200, placeholder: '在庫の薬ではいけない理由も' })),
+      A.lines.length > 1 && h('button.btn.g.s', { type: 'button', onclick: () => { A.lines.splice(i, 1); draw(); } }, 'この行を消す'));
+  }));
+  const err = h('p.err', { role: 'alert' });
+  const send = act(async () => {
+    err.textContent = ''; const ls = A.lines.filter(L => L.name.trim()); const bad = x => { err.textContent = x; };
+    if (!A.party) return bad('発注先を選んでください'); if (!ls.length) return bad('薬剤を1行以上入れてください');
+    if (A.urgent && !A.urgentWhy.trim()) return bad('急ぎの理由を入れてください');
+    const nr = ls.find(L => L.rel && !L.reason.trim()); if (nr) return bad('「' + nr.name + '」は、同じ・近い成分の薬が在庫にあります。それではいけない理由を「使う理由」に入れてください');
+    const go1 = async force => {
+      const r = await api('api_rinji_request', { app: 'yakuzai', checkDup: !force, base: A.base, party: A.party, requester: A.requester, note: A.note, urgent: A.urgent, urgentWhy: A.urgentWhy, lines: ls.map(({ rel, ...x }) => x) });
+      if (r.needsConfirm) return dialog('同じ薬が3日以内に申請されています', [h('ul', r.dups.map(x => h('li', x.name + ' ' + x.qty + (x.unit || '') + '　' + x.at + '　' + x.by + '（' + x.status + '）')))], 'それでも申請する', () => go1(true));
+      A = null; await reload(); toast('申請しました（' + r.no + '）。承認されると「承認・発注」に出ます'); go('list');
+    };
+    try { await go1(false); } catch (e) { bad(e.message); }
+  });
+  m.append(h('p.note', '定数で置いている薬は、ここから申請しなくて大丈夫です。ここは、それ以外の「臨時の薬」を頼む画面です。'),
+    h('div.card', h('div.row', h('label.f', '薬を使う拠点', h('select', { onchange: e => { A.base = e.target.value; drawRoute(); draw(); } }, S.config.bases.map(b => h('option', { selected: b.name === A.base }, b.name)))),
+      h('label.f', '発注先（卸）', h('select', { onchange: e => A.party = e.target.value }, h('option', { value: '' }, '選んでください'), S.config.parties.map(p => h('option', { value: p.name, selected: p.name === A.party }, p.name)))),
+      h('label.f', '依頼した人（医師など）', h('input', { value: A.requester, maxLength: 40, oninput: e => A.requester = e.target.value }))),
+      h('p', h('label', h('input', { type: 'checkbox', checked: A.urgent, onchange: e => { A.urgent = e.target.checked; drawRoute(); } }), ' 急ぎ（理事長に直通）')), why, route),
+    h('div.card', lines, h('button.btn.g.s', { type: 'button', onclick: () => { if (A.lines.length < 30) { A.lines.push(newLine()); draw(); } } }, '＋ 薬剤を足す')),
+    h('div.card', h('label.f', '備考', h('textarea', { rows: 2, maxLength: 500, oninput: e => A.note = e.target.value }, A.note)), err, h('button.btn', { type: 'button', onclick: send }, '申請する')));
+  drawRoute(); draw();
+}
+function relBox(ds, base) {
+  const have = ds.map(([d, how]) => [d, how, S.config.bases.map(b => [b.name, stock(d, b.name)]).filter(x => x[1] > 0)]).filter(x => x[2].length), un = ds.filter(x => stock(x[0], base) == null);
+  if (!have.length && !un.length) return document.createDocumentFragment();
+  return h('div.rel', have.length ? h('b', '在庫にある、同じ・近い成分の薬') : '数が未入力の薬：' + un.map(x => x[0].name + ' ' + x[0].spec).join('、'),
+    have.map(([d, how, q]) => h('div', HOW[how] && h('span.tag.' + HOW[how][0], HOW[how][1]), d.name + ' ' + d.spec + '　', q.map(x => x[0] + ' ' + x[1] + d.unit).join(' / '), lotsOf(d, base)[0] && lotsOf(d, base)[0].exp ? '　いちばん近い期限 ' + fmtExp(lotsOf(d, base)[0].exp) : '')));
+}
+function dialog(title, body, yes, on, cls) {
+  const d = $('dlg'); const er = h('p.err', { role: 'alert' });
+  d.replaceChildren(h('h2', title), ...body, er, h('div.bar', yes && h('button.btn' + (cls || ''), { type: 'button', onclick: async e => { const b = e.currentTarget; b.disabled = true; er.textContent = ''; try { d.close(); if (await on() === false) d.showModal(); } catch (x) { er.textContent = x.message; if (TOKEN) d.showModal(); } b.disabled = false; } }, yes), h('button.btn.g', { type: 'button', onclick: () => d.close() }, yes ? 'やめる' : '閉じる')));
+  if (!d.open) d.showModal(); return d;
+}
+/* ===== 3 承認・発注 ===== */
+const stLabel = x => x.order ? (x.order.receivedAt ? '届いた' : '発注済み') : x.status === '承認' ? '承認済み・未発注' : x.status;
+function list(m) {
+  const now = ITEMS.filter(x => x.myTurn), can = S.me.staff ? ITEMS.filter(x => x.canOrder) : [], rest = ITEMS.filter(x => !now.includes(x) && !can.includes(x));
+  now.sort((a, b) => (b.urgent - a.urgent) || (a.no < b.no ? -1 : 1));
+  m.append(h('div.bar', h('button.btn.g.s', { type: 'button', onclick: act(async () => { await reload(); go('list'); }) }, '最新にする'), S.me.staff && h('button.btn.g.s', { type: 'button', onclick: act(exportOrders) }, '発注の一覧を CSV に出す（請求書との突き合わせ用）')));
+  if (now.length) m.append(h('h2', 'あなたの承認を待っています'), ...now.map(x => reqCard(x, true)));
+  if (can.length) m.append(h('h2', '承認されました。発注書を出してください'), ...can.map(x => reqCard(x)));
+  m.append(h('h2', now.length || can.length ? 'そのほかの申請（60日）' : '申請の一覧（60日）'), ...(rest.length ? rest.map(x => reqCard(x)) : [h('p.sub', 'ありません。')]));
+}
+function reqCard(x, judge) {
+  const S1 = stLabel(x), cls = { '承認待ち': 'wa', '承認済み・未発注': 'ok', '発注済み': 'ac', '届いた': 'ac', '差し戻し': 'ng', '却下': 'ng' }[S1] || '';
+  const rel = x.lines.map(() => h('div')), c = h('div.card', { 'data-no': x.no });
+  if (judge) api('api_yk_related', x.lines.map(L => L.name)).then(r => r.related.forEach((a, i) => rel[i] && rel[i].append(relBox(a.map(y => [D(y.id), y.how]).filter(y => y[0]), x.base)))).catch(() => {});
+  const sum = x.lines.reduce((a, L) => a + (L.price || 0) * L.qty, 0);
+  const put = (...k) => c.append(...k.flat().filter(Boolean));
+  put(h('div', x.urgent && h('span.tag.ng', '至急'), h('span.tag' + (cls ? '.' + cls : ''), S1), h('b', x.no), '　', h('span.sub', x.at + '　申請 ' + x.uname + (x.requester ? '（依頼 ' + x.requester + '）' : '') + '　' + x.base + ' → ' + x.party)),
+    h('div', { style: 'margin:8px 0' }, x.lines.map((L, i) => h('div.line', h('b', L.name + ' ' + L.spec), '　' + L.qty + (L.unit || ''), L.price ? h('span.sub', '　' + (L.price * L.qty).toLocaleString() + '円') : '', h('div.sub', [L.patientId && '患者ID ' + L.patientId, L.reason && '理由：' + L.reason].filter(Boolean).join('　')), rel[i]))),
+    sum ? h('p', '合計 ' + sum.toLocaleString() + '円' + (x.lines.some(L => !L.price) ? '（単価のない薬を除く）' : '')) : null, x.note ? h('p', { style: 'white-space:pre-wrap' }, x.note) : null,
+    h('div.steps', x.steps.map((s, i) => [i ? '→' : '', h('span.tag' + (s.act === '承認' ? '.ok' : s.current ? '.wa' : s.act && s.act !== '省略' ? '.ng' : ''), s.label + '：' + (s.act ? s.act + (s.act === '省略' ? '（' + s.reason + '）' : ' ' + s.name + (s.dairi ? '（代理）' : '') + ' ' + s.at.slice(5)) : s.current ? '待っています' : 'まだ'))])),
+    x.steps.filter(s => s.comment).map(s => h('p.sub', s.label + '：' + s.comment)));
+  if (x.order) c.append(h('p.sub', '発注書 ' + x.order.docNo + '　' + x.order.by + ' ' + x.order.at + (x.order.receivedAt ? '　入荷 ' + x.order.receivedName + ' ' + x.order.receivedAt : '')));
+  const bar = h('div.bar');
+  if (!judge && x.canAct) bar.append(h('details', h('summary.sub', '代わりに判定する（今は ' + ((x.steps.find(s => s.current) || {}).label || '') + ' の番です）'), h('div.bar', h('button.btn.g.s', { type: 'button', onclick: () => decide(x, 'approved') }, '代わりに承認する'), h('button.btn.g.s', { type: 'button', onclick: () => decide(x, 'returned') }, '差し戻す'), h('button.btn.r.s', { type: 'button', onclick: () => decide(x, 'rejected') }, '却下する'))));
+  if (judge) bar.append(h('button.btn', { type: 'button', onclick: () => decide(x, 'approved') }, '承認する'), h('button.btn.g', { type: 'button', onclick: () => decide(x, 'returned') }, '差し戻す'), h('button.btn.r', { type: 'button', onclick: () => decide(x, 'rejected') }, '却下する'));
+  if (S.me.staff && x.canOrder) bar.append(h('button.btn', { type: 'button', onclick: () => dialog('発注書を出しますか', [h('p', x.party + ' あて。「発注済み」になり、あなたの名前が残ります。印刷の画面が開くので、FAX してください。'), x.lines.some(L => /ナルベイン|モルヒネ|フェンタニル|オキシコドン|オキファスト|アンペック|オプソ|麻薬/.test(L.name) || (D(L.drugId) && isNar(D(L.drugId)))) ? h('p.note.wa', '麻薬が入っています。譲渡証・譲受証などの手続きは、このシステムとは別に要ります。') : ''], '発注書を出す', async () => { const r = await api('api_rinji_ordered', x.no, ''); await reload(); go('list'); printOrder(r.item); }) }, '発注書を出す'));
+  if (S.me.staff && x.order) { bar.append(h('button.btn.g.s', { type: 'button', onclick: () => printOrder(x) }, '発注書をもう一度')); if (!x.order.receivedAt) bar.append(h('button.btn.g.s', { type: 'button', onclick: () => go('move', { req: x }) }, '届いた（入荷を入れる）')); }
+  if (x.canWithdraw) bar.append(h('button.btn.r.s', { type: 'button', onclick: () => { const t = h('input', { maxLength: 200 }); dialog('申請を取り下げますか', [h('label.f', '理由', t)], '取り下げる', async () => { await api('api_shinsei_withdraw', x.no, t.value); await reload(); go('list'); toast('取り下げました'); }, '.r'); } }, '取り下げる'));
+  if (bar.childNodes.length) c.append(bar); return c;
+}
+function decide(x, k) {
+  const w = { approved: '承認する', returned: '差し戻す', rejected: '却下する' }[k], t = h('textarea', { rows: 3, maxLength: 1000 });
+  dialog(w.replace('する', '').replace('差し戻す', '差し戻し') + '：' + x.no, [h('ul', x.lines.map(L => h('li', L.name + ' ' + L.spec + '　' + L.qty + (L.unit || '')))), h('label.f', k === 'approved' ? 'コメント（なくてもよい）' : '理由（必須）', t)], w, async () => {
+    const r = await api('api_shinsei_decide', x.no, k, t.value); await reload(); go('list'); toast(r.status === '承認' ? '承認しました。事務が発注書を出せます' : r.status === '承認待ち' ? '承認しました。次の人に知らせました' : r.status + 'にしました');
+  }, k === 'approved' ? '' : '.r');
+}
+/** 発注書（患者ID・理由・備考は載せない） */
+function printOrder(x) {
+  const bs = S.config.bases, b = bs.find(y => y.name === x.base) || {}, f = b.from && b.from.name ? b.from : bs[0].from, p = S.config.parties.find(y => y.name === x.party) || { name: x.party }, all = x.lines.every(L => L.price != null && L.price !== ''), any = x.lines.some(L => L.price != null && L.price !== '');
+  doPrint(h('h1', '発注書'), h('div.ph', h('div', h('div.to', p.name + ' 御中'), h('div', 'TEL ' + (p.tel || '—') + '　FAX ' + (p.fax || '—'))),
+    h('div', h('div', (x.order.at || '').slice(0, 10)), h('div', '発注書番号 ' + x.order.docNo), h('b', f.name), h('div', f.dept), h('div', f.address), h('div', 'TEL ' + (f.tel || '—') + '　FAX ' + (f.fax || '—')), h('div', '担当 ' + x.order.by), h('div', '納品先 ' + x.base))),
+    h('p', '下記のとおり発注いたします。'), h('table', h('tr', ['', '薬品名', '規格', '数量', ...(any ? ['単価', '金額'] : [])].map(t => h('th', t))), x.lines.map((L, i) => h('tr', h('td', String(i + 1)), h('td', L.name), h('td', L.spec), h('td.r', L.qty + ' ' + (L.unit || '')), any && [h('td.r', L.price != null ? Number(L.price).toLocaleString() : ''), h('td.r', L.price != null ? (L.price * L.qty).toLocaleString() : '')]))),
+    all ? h('p', { style: 'text-align:right;font-size:13pt' }, '合計 ' + x.lines.reduce((a, L) => a + L.price * L.qty, 0).toLocaleString() + ' 円') : null);
+}
+function doPrint(...k) { $('print').replaceChildren(...k.filter(Boolean)); setTimeout(() => window.print(), 50); }
+/* ===== 4 出し入れ ===== */
+let M = null;
+function move(m, arg) {
+  if (arg && arg.req) { const x = arg.req; BASE = x.base;
+    M = { kind: '入荷', day: today(), batch: uid(), req: x.no, lines: x.lines.map(L => { const d = D(L.drugId) || S.drugs.find(y => y.name === L.name && y.spec === L.spec), box = d && /箱|ケース/.test(L.unit || ''); return { d, hint: L.name + ' ' + L.spec + '　発注 ' + L.qty + (L.unit || ''), src: L, qty: d ? (box ? (d.packQty ? L.qty * d.packQty : '') : L.qty) : '', lot: '', exp: '', who: '', note: '' }; }) }; }
+  const blank = () => ({ d: null, qty: '', lot: '', exp: '', who: '', note: '' });
+  M = M || { kind: '持ち出し', day: addDay(today(), -1), batch: uid(), lines: [blank(), blank(), blank()] };
+  const body = h('div'), rec = h('div'), err = h('p.err', { role: 'alert' });
+  const draw = () => {
+    const inn = M.kind === '入荷' || M.kind === '戻し';
+    body.replaceChildren(...M.lines.map((L, i) => {
+      const u = h('span.sub'); const info = () => { u.textContent = L.d ? L.d.spec + '　今の在庫 ' + (stock(L.d, BASE) == null ? '未入力' : stock(L.d, BASE) + L.d.unit) + (M.kind === '入荷' && L.d.packQty ? '　1箱 ' + L.d.packQty + L.d.unit : '') : L.hint ? '発注の内容：' + L.hint : ''; }; info();
+      const f = (k, lab, at) => h('label.f', lab, h('input', { value: L[k], oninput: e => { L[k] = e.target.value; }, ...at }));
+      return h('div.line', h('div.row', { style: 'grid-template-columns:minmax(200px,3fr) minmax(80px,1fr)' }, h('label.f', (i + 1) + '. 薬剤', picker(L.d ? L.d.name : '', { own: true, onText: () => { L.d = null; info(); }, onPick: d => { L.d = d; draw(); } }), u), f('qty', '数' + (L.d ? '（' + L.d.unit + '）' : ''), { inputMode: 'numeric' })),
+        h('div.row', inn ? [f('lot', '製造番号', { maxLength: 40 }), f('exp', '使用期限（例 2028.10）', {})] : [M.kind === '持ち出し' ? f('who', '持ち出した人', { maxLength: 40 }) : '', f('note', 'メモ', { maxLength: 200 })]),
+        L.src && !L.d && h('button.btn.g.s', { type: 'button', onclick: () => drugForm({ name: L.src.name, spec: L.src.spec, jobi: false, unit: /箱|ケース/.test(L.src.unit || '') ? '' : L.src.unit }, id => { L.d = D(id); draw(); }) }, '一覧にない薬なので登録する'),
+        M.lines.length > 1 && h('button.btn.g.s', { type: 'button', onclick: () => { M.lines.splice(i, 1); draw(); } }, 'この行を消す'));
+    }));
+  };
+  const save = act(async () => {
+    err.textContent = ''; const ls = M.lines.filter(L => L.d || String(L.qty).trim() || L.hint); if (!ls.length) { err.textContent = '薬剤を1行以上入れてください'; return; }
+    const out = []; for (const L of ls) { if (!L.d) { err.textContent = (L.hint ? '「' + L.hint + '」の' : '') + '薬剤を候補から選んでください'; return; } const e = parseExp(L.exp); if (e === null) { err.textContent = L.d.name + '：使用期限は 2028.10 のように入れてください'; return; }
+      if (M.kind === '入荷' && !e) { err.textContent = L.d.name + '：使用期限を入れてください（箱に書いてあります）'; return; } out.push({ drugId: L.d.id, qty: half(L.qty), lot: half(L.lot), exp: e, who: L.who, note: L.note }); }
+    try { const r = await api('api_yk_move', { base: BASE, kind: M.kind, day: M.day, batch: M.batch, reqNo: M.req || '', lines: out }); S.drugs = r.drugs; const k = M.kind; if (M.req) await reload(); M = { kind: k, day: M.day, batch: uid(), lines: [blank(), blank(), blank()] }; toast(k + 'を ' + out.length + ' 品入れました'); go('move'); } catch (e) { err.textContent = e.message; }
+  });
+  const kindB = h('select', { 'aria-label': '種類', onchange: e => { M.kind = e.target.value; M.req = ''; M.lines.forEach(L => delete L.hint); M.day = M.kind === '持ち出し' ? addDay(today(), -1) : today(); go('move'); } }, ['持ち出し', '入荷', '戻し', '廃棄'].map(k => h('option', { selected: k === M.kind }, k)));
+  m.append(h('p.note', M.kind === '持ち出し' ? '毎朝、きのうの持ち出しの紙を見て入れます。期限の近いものから自動で減ります。' : M.req ? '発注 ' + M.req + ' の入荷です。箱を見て、数・製造番号・期限を入れてください。' : M.kind === '廃棄' ? '捨てた分を入れます。期限の近いものから減ります。' : M.kind + 'した分を入れます。'),
+    h('div.bar', kindB, '拠点', basePick(() => go('move')), h('input', { type: 'date', value: M.day, max: today(), 'aria-label': '日付', onchange: e => M.day = e.target.value }), h('button.btn.g.s', { type: 'button', onclick: paperForm }, '持ち出しの紙を印刷')),
+    h('div.card', body, h('button.btn.g.s', { type: 'button', onclick: () => { M.lines.push(blank()); draw(); } }, '＋ 行を足す'), err, h('div.bar', h('button.btn', { type: 'button', onclick: save }, M.kind + 'を入れる'))), h('h2', '最近の記録（14日）'), rec);
+  draw(); drawRec();
+  async function drawRec() {
+    try { const r = await api('api_yk_moves', BASE, 14); if (!r.moves.length) return rec.replaceChildren(h('p.sub', 'ありません。'));
+      rec.replaceChildren(h('div.tw', h('table', h('tr', ['日', '種類', '薬剤', '数', '残り', '人', ''].map((t, i) => h(i === 3 || i === 4 ? 'th.r' : 'th', t))), r.moves.map(x => h('tr' + (x.canceled ? '.x' : ''), h('td', x.day.slice(5).replace('-', '/')), h('td', x.kind), h('td', x.name + ' ' + x.spec, h('div.sub', [x.lot, x.note].filter(Boolean).join('　'))), h('td.r', (x.delta > 0 ? '＋' : '') + x.delta), h('td.r', String(x.after)), h('td', x.who || x.by, x.who ? h('div.sub', '入力 ' + x.by) : ''), h('td', x.canceled ? '取り消し' : x.canCancel && h('button.btn.g.s', { type: 'button', onclick: () => dialog('この記録を取り消しますか', [h('p', x.day + '　' + x.kind + '　' + x.name + ' ' + x.spec + '　' + x.delta + x.unit)], '取り消す', async () => { await api('api_yk_cancel', x.id); await reload(); drawRec(); toast('取り消しました'); }, '.r') }, '取り消し')))))));
+    } catch (e) { rec.replaceChildren(h('p.err', e.message)); }
+  }
+}
+function paperForm() { doPrint(h('h1', { style: 'letter-spacing:.1em' }, '薬剤 持ち出し記録'), h('div.ph', h('div', '拠点　' + BASE), h('div', '　　　　年　　　月　　　日')), h('p', '持っていく前に、1行に1つ書いてください。翌朝、診療事務が入力します。（患者さんの名前は書かない）'), h('table', h('tr', ['薬品名', '規格', '数', '持ち出した人', '入力済'].map((t, i) => h('th', { style: 'width:' + [40, 20, 10, 20, 10][i] + '%' }, t))), Array.from({ length: 22 }, () => h('tr', { style: 'height:9.5mm' }, Array.from({ length: 5 }, () => h('td')))))); }
+/* ===== 5 棚卸 ===== */
+function count(m) {
+  const ch = new Map(), err = h('p.err', { role: 'alert' }), rows = [], add = [], btn = h('button.btn', { type: 'button' }, '棚卸を入れる');
+  const upd = () => { btn.textContent = '棚卸を入れる（' + ch.size + ' 行）'; }; upd();
+  S.drugs.forEach(d => { const ls = lotsOf(d, BASE); const mk = l => {
+      const inp = h('input', { inputMode: 'numeric', 'aria-label': d.name + ' ' + d.spec + ' ' + (l.lot || '') + ' の数', placeholder: l.qty == null ? '—' : String(l.qty), oninput: e => { const v = half(e.target.value); v ? ch.set(l, { ...(l.id ? { lotId: l.id, was: l.qty == null ? '' : l.qty } : { drugId: d.id, lot: l.lot, exp: l.exp }), qty: v }) : ch.delete(l); upd(); } });
+      return h('tr', h('td', isNar(d) && h('span.tag.nar', '麻薬'), h('b', d.name), ' ' + d.spec), h('td', fmtExp(l.exp)), h('td', l.lot || '—'), h('td.r', l.qty == null ? '未入力' : l.qty + d.unit), h('td', inp), h('td', h('button.btn.g.s', { type: 'button', title: '期限・製造番号の違う箱を足す', onclick: e => { const tr = e.currentTarget.closest('tr'), lo = h('input', { maxLength: 40 }), ex = h('input', { placeholder: '2028.10' }); dialog(d.name + ' ' + d.spec + '：別の箱', [h('div.row', h('label.f', '製造番号', lo), h('label.f', '使用期限', ex))], '行を足す', () => { const x = parseExp(ex.value); if (x === null) throw new Error('使用期限は 2028.10 のように入れてください'); tr.after(mk({ lot: half(lo.value), exp: x, qty: null })); }); } }, '＋箱'))); };
+    (ls.length ? ls : [{ lot: '', exp: '', qty: null }]).forEach(l => rows.push(mk(l))); });
+  btn.onclick = act(async () => { err.textContent = ''; if (!ch.size) { err.textContent = '数えた分だけ、数を入れてください'; return; }
+    const bad = [...ch.values()].find(x => !/^\d{1,5}$/.test(x.qty)); if (bad) { err.textContent = '数は0以上の数字で入れてください（' + bad.qty + '）'; return; }
+    try { const r = await api('api_yk_count', { base: BASE, lines: [...ch.values()] }); S.drugs = r.drugs; toast(r.n + ' 行入れました。前の数と違ったのは ' + r.diff + ' 行です'); go('count'); } catch (e) { err.textContent = e.message; } });
+  m.append(h('p.note', '数えた行だけ入れてください。空のままの行は変わりません。数は箱ではなく、1本・1袋の数です。'), h('div.bar', '拠点', basePick(() => { const n = ch.size; go('count'); if (n) toast('入れかけの ' + n + ' 行は消えました。拠点を変える前に「棚卸を入れる」を押してください', true); })),
+    rows.length ? h('div.tw', h('table', h('tr', ['薬剤', '期限', '製造番号', '今の数', '数えた数', ''].map((t, i) => h(i === 3 ? 'th.r' : 'th', t))), rows)) : h('p.sub', '薬剤がまだありません。'), err, h('div', { style: 'position:sticky;bottom:12px' }, btn));
+}
+/* ===== 6 薬剤の登録 ===== */
+const OPT_FORM = ['', '輸液', '注射', '内服', '坐剤', '外用', 'その他'];
+function drugForm(d, after) {
+  const v = { jobi: true, mins: {}, unit: '', ...d }, f = (k, lab, at) => h('label.f', lab, h('input', { value: v[k] == null ? '' : v[k], oninput: e => { v[k] = e.target.value; }, ...at }));
+  dialog(d && d.id ? '薬剤を直す' : '薬剤を登録', [h('div.row', f('name', '薬品名（箱のとおり）'), f('spec', '規格（例 500mL）')), h('div.row', f('generic', '成分（空なら自動）'), h('label.f', '剤形', h('select', { onchange: e => v.form = e.target.value }, [...new Set([...OPT_FORM, v.form || ''])].map(o => h('option', { value: o, selected: o === (v.form || '') }, o || '—'))))),
+    h('div.row', f('unit', '数える単位（袋・本・錠）'), f('packQty', '1箱の数', { inputMode: 'numeric' }), f('maker', 'メーカー'), f('code', '品番')), h('div.row', f('reg', '規制（麻薬・劇薬）'), f('cat', '区分（棚の分け方）')),
+    h('p', h('label', h('input', { type: 'checkbox', checked: v.jobi, onchange: e => v.jobi = e.target.checked }), ' いつも置く薬（常備薬）')), h('div.row', S.config.bases.map(b => h('label.f', b.name + ' の定数', h('input', { inputMode: 'numeric', value: v.mins[b.name] == null ? '' : v.mins[b.name], oninput: e => { v.mins = { ...v.mins, [b.name]: half(e.target.value) }; } })))), f('note', 'メモ')],
+    '保存する', async () => { const r = await api('api_yk_drug_save', { ...v, packQty: half(v.packQty), lots: undefined }); S.drugs = r.drugs; toast('保存しました'); after ? after(r.id) : go('drugs'); });
+}
+function drugs(m) {
+  const file = h('input', { type: 'file', accept: '.csv,.txt,text/csv', hidden: true, onchange: e => { const f = e.target.files[0]; e.target.value = ''; if (f) importCsv(f); } });
+  const xl = h('input', { type: 'file', accept: '.xlsx,.xls,.csv', multiple: true, hidden: true, onchange: e => { const f = [...e.target.files]; e.target.value = ''; if (f.length) importList(f); } });
+  m.append(file, xl, h('div.bar', h('button.btn', { type: 'button', onclick: () => drugForm(null) }, '1つ登録する'), h('button.btn.g', { type: 'button', onclick: () => file.click() }, 'CSV を取り込む'), h('button.btn.g', { type: 'button', onclick: exportCsv }, 'CSV に出す')),
+    h('div.card', h('b', '薬価の一覧（年1〜2回）'), h('p.sub', S.list ? '今の一覧：' + S.list.label + '　' + S.list.n.toLocaleString() + '件　' + S.list.at + ' ' + S.list.by : 'まだ取り込んでいません。厚生労働省の「薬価基準収載品目リスト」（内用薬・注射薬・外用薬の Excel）を入れると、名前の違う同じ成分の薬がほとんど見つかるようになります。'), h('button.btn.g.s', { type: 'button', onclick: () => xl.click() }, 'Excel を選ぶ（3つまとめて選べます）')),
+    h('h2', '登録してある薬剤（' + S.drugs.length + ' 品）'), S.drugs.length ? h('div.tw', h('table', h('tr', ['薬剤', '成分', '常備', '定数', ''].map(t => h('th', t))), S.drugs.map(d => h('tr', h('td', isNar(d) && h('span.tag.nar', '麻薬'), h('b', d.name), ' ' + d.spec, h('div.sub', [d.maker, d.packQty && '1箱 ' + d.packQty + d.unit, d.note].filter(Boolean).join('　'))), h('td', d.generic || h('span.tag.wa', '未登録')), h('td', kindOf(d)), h('td', Object.entries(d.mins).map(x => x.join(' ')).join('、') || '—'), h('td', h('div.bar', { style: 'margin:0' }, h('button.btn.g.s', { type: 'button', onclick: () => drugForm(d) }, '直す'), h('button.btn.r.s', { type: 'button', onclick: () => dialog('一覧から外しますか', [h('p', d.name + ' ' + d.spec + '。記録は残ります。')], '外す', async () => { S.drugs = (await api('api_yk_drug_save', { id: d.id, remove: true })).drugs; go('drugs'); }, '.r') }, '外す'))))))) : h('p.sub', 'まだありません。'));
+}
+function parseCsv(t) { const R = []; let r = [], c = '', q = false; t = t.replace(/^\uFEFF/, ''); for (let i = 0; i < t.length; i++) { const x = t[i]; if (q) { if (x === '"') { if (t[i + 1] === '"') { c += '"'; i++; } else q = false; } else c += x; } else if (x === '"') q = true; else if (x === ',') { r.push(c); c = ''; } else if (x === '\n') { r.push(c); R.push(r); r = []; c = ''; } else if (x !== '\r') c += x; } if (c || r.length) { r.push(c); R.push(r); } return R.filter(x => x.some(y => y.trim())); }
+async function readText(f) { const b = await f.arrayBuffer(); try { return new TextDecoder('utf-8', { fatal: true }).decode(b); } catch (e) { return new TextDecoder('shift_jis').decode(b); } }
+const COL = { cat: ['区分', 'カテゴリ'], name: ['薬品名', '品名'], generic: ['成分', '成分名'], form: ['剤形'], spec: ['規格', '規格・包装'], packQty: ['入数'], unit: ['単位'], maker: ['メーカー', '区分・メーカー・品番'], code: ['品番'], reg: ['規制'], exp: ['使用期限'], lot: ['製造番号'], qty: ['数', '個数', '在庫数'], min: ['定数'], jobi: ['常備'], note: ['備考'] };
+async function importCsv(f) {
+  let R; try { R = parseCsv(await readText(f)); } catch (e) { return toast('ファイルを読めませんでした', true); }
+  const H = (R[0] || []).map(half), ix = {}; for (const k in COL) ix[k] = H.findIndex(x => COL[k].map(half).includes(x)); if (ix.name < 0) return toast('1行目に「薬品名」の見出しがありません', true);
+  const rows = R.slice(1).map((r, i) => { const o = { no: i + 2, w: [] }; for (const k in ix) o[k] = ix[k] < 0 ? '' : (r[ix[k]] || '').trim(); o.packQty = half(o.packQty); o.qty = half(o.qty); o.min = half(o.min); o.lot = half(o.lot);
+    const e = parseExp(o.exp); if (e === null) o.w.push('期限「' + o.exp + '」が読めない'); else if (!e) o.w.push('期限なし'); o.exp = e || ''; if (/\.\.|…/.test(o.lot)) { o.w.push('製造番号「' + o.lot + '」が途中まで'); o.lot = ''; } else if (!o.lot) o.w.push('製造番号なし'); if (!o.qty) o.w.push('数なし');
+    for (const [k, l] of [['packQty', '入数'], ['qty', '数'], ['min', '定数']]) if (!/^\d{0,5}$/.test(o[k])) { o.w.push(l + '「' + o[k] + '」は数字ではない'); o[k] = ''; } return o; }).filter(o => o.name);
+  rows.forEach(o => { if (!o.lot) return; const s = rows.find(x => x !== o && x.lot === o.lot && (x.name !== o.name || x.spec !== o.spec)); if (s) o.w.push('製造番号が「' + s.name + ' ' + s.spec + '」と同じ'); });
+  const bs = h('select', S.config.bases.map(b => h('option', { selected: b.name === BASE }, b.name)));
+  dialog('取り込む内容を確かめてください', [h('p', rows.length + ' 行。数が空の行は「未入力」で入るので、あとで棚卸で入れます。もうある薬・製造番号は二重に入りません。'), h('label.f', 'どの拠点の在庫ですか', bs), h('div.tw', { style: 'margin-top:10px' }, h('table', h('tr', ['行', '薬剤', '期限・製造番号', '確かめるところ'].map(t => h('th', t))), rows.map(o => h('tr', h('td', String(o.no)), h('td', o.name + ' ' + o.spec, NOTJOBI.test(o.jobi) && h('span.tag', o.jobi)), h('td', fmtExp(o.exp) + ' ' + o.lot), h('td', o.w.filter(x => x !== '数なし').map(x => h('span.tag.wa', x)))))))], '取り込む', async () => {
+    let nd = 0, nl = 0, sk = 0; for (let i = 0; i < rows.length; i += 200) { const r = await api('api_yk_import', { base: bs.value, rows: rows.slice(i, i + 200).map(({ w, no, ...x }) => ({ ...x, jobi: !NOTJOBI.test(x.jobi) })) }); nd += r.newDrugs; nl += r.newLots; sk += r.skipped; S.drugs = r.drugs; }
+    toast('薬剤 ' + nd + ' 品・在庫の行 ' + nl + ' を足しました' + (sk ? '（もうあった ' + sk + ' 行はそのまま）' : '')); go('drugs'); });
+}
+const csvq = x => { x = String(x == null ? '' : x); if (/^[=+\-@]/.test(x)) x = "'" + x; return /[",\n]/.test(x) ? '"' + x.replace(/"/g, '""') + '"' : x; };
+function saveCsv(rows, name) { const a = h('a', { href: URL.createObjectURL(new Blob(['\uFEFF' + rows.map(r => r.map(csvq).join(',')).join('\r\n')], { type: 'text/csv' })), download: name + '_' + today() + '.csv' }); document.body.append(a); a.click(); a.remove(); }
+/** 発注した分（1行＝1品、400日）。だれが頼み、だれが承認し、だれが発注したか */
+async function exportOrders() {
+  const rows = [['発注日時', '発注した人', '拠点', '発注先', '発注書番号', '申請番号', '薬品名', '規格', '数量', '単位', '単価', '金額', '患者ID', '理由', '依頼した人', '申請した人', '承認', '入荷日時']];
+  (await api('api_rinji_list', 400)).items.filter(x => x.order).forEach(x => x.lines.forEach(L => rows.push([x.order.at, x.order.by, x.base, x.party, x.order.docNo, x.no, L.name, L.spec, L.qty, L.unit, L.price, L.price == null ? '' : L.price * L.qty, L.patientId, L.reason, x.requester, x.uname, x.steps.filter(s => s.act === '承認').map(s => s.name + ' ' + s.at).join('／'), x.order.receivedAt])));
+  if (rows.length === 1) return toast('まだ発注がありません'); saveCsv(rows, '臨時薬剤の発注');
+}
+function exportCsv() {
+  const rows = [['拠点', '区分', '薬品名', '成分', '剤形', '規格', '入数', '単位', 'メーカー', '品番', '規制', '使用期限', '製造番号', '数', '定数', '常備', '備考']];
+  S.config.bases.forEach(b => S.drugs.forEach(d => { const ls = lotsOf(d, b.name); (ls.length ? ls : d.mins[b.name] != null || d.counted.includes(b.name) ? [{ exp: '', lot: '', qty: 0 }] : []).forEach(l => rows.push([b.name, d.cat, d.name, d.generic, d.form, d.spec, d.packQty, d.unit, d.maker, d.code, d.reg, l.exp, l.lot, l.qty, d.mins[b.name], kindOf(d), d.note])); }));
+  saveCsv(rows, '薬剤在庫');
+}
+/** 薬価の一覧（Excel）。見出しの行を探して、品名・成分名・コード・規格・メーカー・薬価を取る */
+function listRows(aoa) {
+  const n = s => half(s).replace(/\s/g, ''), hi = aoa.slice(0, 30).findIndex(r => r && r.some(c => n(c) === '品名') && r.some(c => /成分名/.test(n(c)))); if (hi < 0) return [];
+  const H = aoa[hi].map(n), at = re => H.findIndex(x => re.test(x)), c = [at(/^品名$/), at(/成分名/), at(/コード/), at(/^規格/), at(/メーカー/), at(/^薬価$/)];
+  return aoa.slice(hi + 1).filter(r => r && half(r[c[0]])).map(r => c.map(i => i < 0 ? '' : half(r[i])));
+}
+async function importList(files) {
+  toast('読んでいます…'); try {
+    if (!window.XLSX) await new Promise((ok, ng) => document.head.append(h('script', { src: 'https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js', integrity: 'sha384-vtjasyidUo0kW94K5MXDXntzOJpQgBKXmE7e2Ga4LG0skTTLeBi97eFAXsqewJjw', crossOrigin: 'anonymous', onload: ok, onerror: () => ng(new Error('Excel を読む部品を読み込めませんでした。通信を確かめてください')) })));
+    let rows = []; const per = []; for (const f of files) { const wb = XLSX.read(/\.csv$/i.test(f.name) ? await readText(f) : await f.arrayBuffer(), { type: /\.csv$/i.test(f.name) ? 'string' : 'array' }); let k = []; wb.SheetNames.forEach(s => { k = k.concat(listRows(XLSX.utils.sheet_to_json(wb.Sheets[s], { header: 1, raw: false, defval: '' }))); }); per.push([f.name, k.length]); rows = rows.concat(k); }
+    if (!rows.length) throw new Error('「品名」「成分名」の見出しが見つかりませんでした。薬価基準収載品目リストの Excel か確かめてください');
+    dialog('薬価の一覧を入れ替えますか', [h('ul', per.map(p => h('li', p[0] + '：' + p[1].toLocaleString() + ' 件' + (p[1] ? '' : '（読めませんでした）')))), h('p.note.wa', '前の一覧は、今回の内容にまるごと入れ替わります。内用薬・注射薬・外用薬をまとめて選んだか確かめてください。')], '入れ替える', async () => {
+      const b = uid(); for (let i = 0; i < rows.length; i += 500) { await api('api_yk_list_put', b, rows.slice(i, i + 500)); toast('送っています… ' + Math.min(100, Math.round((i + 500) / rows.length * 100)) + '%'); }
+      const r = await api('api_yk_list_done', b, rows.length, files.map(f => f.name).join('、')); S.list = r.list; S.drugs = r.drugs; toast(r.list.n.toLocaleString() + ' 件に入れ替えました。成分が分からない薬剤：' + r.noGeneric + ' 品'); go('drugs'); });
+  } catch (e) { toast(e.message, true); }
+}
+/* ===== 7 設定 ===== */
+function conf_(x) { return JSON.parse(JSON.stringify(x)); }
+function confDraw(m, C, staff) {
+  const re = () => { m.replaceChildren(); confDraw(m, C, staff); }, i = (o, k, lab) => h('label.f', lab, h('input', { value: o[k] || '', oninput: e => o[k] = e.target.value })), err = h('p.err', { role: 'alert' });
+  m.append(h('h2', '発注・在庫の担当（診療事務）'), h('div.card', h('p.sub', '在庫を入れる・発注書を出す人。理事とシステムの人は、選ばなくてもできます。'), h('div.row', S.users.map(u => h('label', h('input', { type: 'checkbox', checked: staff.has(u.id.toLowerCase()), onchange: e => e.target.checked ? staff.add(u.id.toLowerCase()) : staff.delete(u.id.toLowerCase()) }), ' ' + u.name)))),
+    h('h2', '拠点ごとの承認をする先生'), h('div.card', h('p.sub', '申請は、薬を使う拠点の先生 → 理事長 の順に回ります。急ぎは理事長に直通です。' + (S.me.riji ? '' : '変えられるのは理事だけです。')),
+      h('div.row', C.bases.filter(b => S.config.bases.some(x => x.name === b.name)).map(b => h('label.f', b.name, h('select', { disabled: !S.me.riji, onchange: e => { C.doctors[b.name] = e.target.value; } }, h('option', { value: '' }, 'まだ決めていません'), S.users.map(u => h('option', { value: u.id, selected: u.id === C.doctors[b.name] }, u.name)))))),
+      Object.values(S.doctors).filter(d => !d.mm).map(d => h('p.note.wa', d.name + ' さんは Mattermost のユーザー名が入っていないため、申請のお知らせが届きません。ポータルの「ユーザー管理」で入れてください。'))),
+    h('h2', '拠点と、発注書の差出人'), ...C.bases.map((b, k) => h('div.card', h('div.row', i(b, 'name', '拠点'), i(b.from, 'name', '差出人の名前' + (k ? '（空なら ' + C.bases[0].name + ' と同じ）' : '')), i(b.from, 'dept', '部署')), h('div.row', i(b.from, 'address', '住所'), i(b.from, 'tel', 'TEL'), i(b.from, 'fax', 'FAX')))),
+    h('button.btn.g.s', { type: 'button', onclick: () => { C.bases.push({ name: '', from: {} }); re(); } }, '＋ 拠点を足す'),
+    h('h2', '発注先（卸）'), ...C.parties.map((p, k) => h('div.card', h('div.row', i(p, 'name', '名前'), i(p, 'tel', 'TEL'), i(p, 'fax', 'FAX')), h('div.row', i(p, 'address', '住所')), h('button.btn.r.s', { type: 'button', onclick: () => { C.parties.splice(k, 1); re(); } }, '消す'))),
+    h('button.btn.g.s', { type: 'button', onclick: () => { C.parties.push({}); re(); } }, '＋ 発注先を足す'), err, h('div.bar', h('button.btn', { type: 'button', onclick: act(async () => { err.textContent = ''; try { await api('api_yk_config_save', { ...C, staff: [...staff] }); await reload(); toast('保存しました'); go('conf'); } catch (e) { err.textContent = e.message; } }) }, '設定を保存する')));
+}
+function conf(m) { confDraw(m, { ...conf_(S.config), doctors: Object.fromEntries(S.config.bases.map(b => [b.name, (S.doctors[b.name] || {}).id || ''])) }, new Set(S.staffIds.map(x => x.toLowerCase()))); }
+/* ===== はじめ ===== */
+if (IS_TEST) { $('test').hidden = false; document.title = '【試し用】' + document.title; }
+if (TOKEN) boot().catch(e => showLogin(TOKEN ? e.message : $('lerr').textContent)); else showLogin();
+</script>
+</body>
+</html>
