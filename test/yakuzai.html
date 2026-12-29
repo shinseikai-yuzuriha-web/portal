@@ -347,10 +347,12 @@ function askPaper() {
     h('p', { style: 'margin-top:8mm' }, '【事務】 入力した人　　　　　　　　　　　申請番号　　　　　　　　　　　'));
 }
 function relBox(ds, base) {
-  const have = ds.map(([d, how]) => [d, how, storesOf(d).map(b => [b, stock(d, b)]).filter(x => x[1] > 0)]).filter(x => x[2].length), un = ds.filter(x => stock(x[0], base) == null);
-  if (!have.length && !un.length) return document.createDocumentFragment();
-  return h('div.rel', have.length ? h('b', '在庫にある、同じ・近い成分の薬') : '数が未入力の薬：' + un.map(x => x[0].name + ' ' + x[0].spec).join('、'),
-    have.map(([d, how, q]) => h('div', HOW[how] && h('span.tag.' + HOW[how][0], HOW[how][1]), d.name + ' ' + d.spec + '　', q.map(x => x[0] + ' ' + x[1] + d.unit).join(' / '), lotsOf(d, base)[0] && lotsOf(d, base)[0].exp ? '　いちばん近い期限 ' + fmtExp(lotsOf(d, base)[0].exp) : '')));
+  // 数を数えていない薬も、印つきで出す（0 と分かっているものは出さない）
+  const rows = ds.map(([d, how]) => [d, how, storesOf(d).map(b => [b, stock(d, b)]).filter(x => x[1] == null || x[1] > 0)]).filter(x => x[2].length);
+  if (!rows.length) return document.createDocumentFragment();
+  const have = rows.some(r => r[2].some(x => x[1] > 0));
+  return h('div.rel', h('b', have ? 'うちの在庫に、似た薬があります。これで足りませんか？' : 'うちで置いている、似た薬があります。棚にあるか、先に確かめてください（在庫の数はまだ入っていません）'), rows.map(([d, how, q]) => { const l = lotsOf(d, base)[0];
+    return h('div', { style: 'margin-top:4px' }, HOW[how] ? h('span.tag.' + HOW[how][0], HOW[how][1]) : h('span.tag', '同じ名前'), h('b', { style: 'font-weight:600' }, ' ' + d.name + ' ' + d.spec), '　', q.map(x => (storesOf(d).length > 1 ? x[0] + ' ' : '') + (x[1] == null ? (have ? '数は未入力' : '') : '在庫 ' + x[1] + d.unit)).filter(Boolean).join(' / '), l && l.exp ? '　期限 ' + fmtExp(l.exp) + ' から' : ''); }));
 }
 function dialog(title, body, yes, on, cls) {
   const d = $('dlg'); const er = h('p.err', { role: 'alert' });
