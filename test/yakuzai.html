@@ -1,1053 +1,537 @@
--- 臨時薬剤・在庫システム（申請 → 医務 → 理事長 → 発注書、在庫、同じ成分の検索）だけを入れる SQL。portal.sql の 12-17 版以降が入っていること。2回流しても大丈夫
--- =====================================================================
--- 臨時薬剤の発注（2026-12-28 屋宜先生の依頼・米須さん）
---   PEG 発注アシスト（Google Apps Script）の「臨時薬剤」タブから使う。
---   v2（2026-12-28 午後）：「申請しないと発注できないように」→ 順番を
---     1. 事務が PEG で申請する（申請「臨時薬剤の発注」、承認の流れの人＝初期値：理事長 に知らせ）
---     2. 理事長がポータルの申請の画面で承認する（差し戻し・却下もできる）
---     3. 承認されたものだけ、PEG で発注書（FAX）を出せる。出したら portal.rinji_orders に「発注済み」を残す
---   v3（2026-12-29）：承認を2段階（薬を使う拠点の先生 → 理事長）に。急ぎ（urgent）は理事長に直通。申請できるのも事務（rinji_users）だけ。
---     様式の流れの「医務」の段を、申請の拠点の役職「医務・拠点名」に置き換える（前田＝儀間先生、金城町＝稲生先生）。
---     その拠点の先生が決まっていなければ申請を断る（先生を飛ばして理事長に行かないように）。決め方：portal.set_yk_doctor('前田', '儀間')
---     画面は臨時薬剤・在庫システム（yakuzai.html）。発注書を出せるのは rinji_users と理事・システムだけ（申請した本人というだけでは出せない）
---   承認したあとの申請の中身は変えない（変えると「承認のあとで内容が変わった」と出るため）。発注済みは別の表に持つ。
---   この部分だけを流す dist/rinji.sql もある（ほかの関数には手を付けない。2回流しても大丈夫）。
--- =====================================================================
-
--- 様式「臨時薬剤の発注」の中身（職員の新規申請には出さない＝表示しない。承認の流れは様式の設定で変えられる）
-create or replace function portal.rinji_type() returns jsonb
-language sql immutable as $$
-  select jsonb_build_object('id', 'rinji', 'label', '臨時薬剤の発注', 'ch', '薬',
-    'desc', '臨時薬剤・在庫システムから出る、臨時の薬剤の発注の申請です。承認されると、事務が発注書（FAX）を出せるようになります',
-    'show', false, 'range', null, 'cats', '[]'::jsonb,
-    'flow', '[{"kind":"post","post":"医務"},{"kind":"post","post":"理事長"}]'::jsonb,
-    'fields', jsonb_build_array(
-      jsonb_build_object('k', 'base', 'label', '拠点', 'type', 'text', 'req', true, 'wide', false, 'ph', '', 'note', ''),
-      jsonb_build_object('k', 'party', 'label', '発注先', 'type', 'text', 'req', true, 'wide', false, 'ph', '', 'note', ''),
-      jsonb_build_object('k', 'requester', 'label', '依頼した人', 'type', 'text', 'req', false, 'wide', false, 'ph', '', 'note', ''),
-      jsonb_build_object('k', 'items', 'label', '発注する薬剤', 'type', 'items', 'req', true, 'wide', true, 'ph', '', 'note', '単価がわからないものは 0円'),
-      jsonb_build_object('k', 'detail', 'label', '患者ID・理由', 'type', 'textarea', 'req', false, 'wide', true, 'ph', '', 'note', ''),
-      jsonb_build_object('k', 'note', 'label', '備考', 'type', 'textarea', 'req', false, 'wide', true, 'ph', '', 'note', '')))
-$$;
-
--- 様式の設定がもう保存されているときだけ、そこへ足す／v1 の中身を v2 に直す（流れ・見るだけの人は変えない）。
--- まだ保存されていない（初期のまま）ときは保存しない。保存すると初期の様式が固まってしまうため。
--- そのときは api_rinji_request が上の中身を使う。
-do $$
-declare f jsonb; i int; t jsonb;
-begin
-  if exists (select 1 from portal.settings where key = 'rinji_v2') then return; end if;
-  select value into f from portal.settings where key = 'forms';
-  if f is not null then
-    select (ord - 1)::int into i from jsonb_array_elements(coalesce(f -> 'types', '[]'::jsonb)) with ordinality s(x, ord)
-      where x ->> 'id' = 'rinji' limit 1;
-    if i is null then
-      f := jsonb_set(f, '{types}', coalesce(f -> 'types', '[]'::jsonb) || jsonb_build_array(portal.rinji_type()));
-    else
-      t := f -> 'types' -> i;
-      t := t || jsonb_build_object('desc', portal.rinji_type() -> 'desc', 'fields', portal.rinji_type() -> 'fields', 'show', false);
-      f := jsonb_set(f, array['types', i::text], t);
-    end if;
-    update portal.settings set value = f where key = 'forms';
-  end if;
-  insert into portal.settings (key, value) values ('rinji_v1', 'true'::jsonb) on conflict (key) do nothing;
-  insert into portal.settings (key, value) values ('rinji_v2', 'true'::jsonb) on conflict (key) do nothing;
-end $$;
-
--- v3（2026-12-29）：役職「医務」を足し、承認の流れが前の初期値（理事長だけ）のままなら 医務 → 理事長 にする（変えてあるものは触らない）
-do $$
-declare f jsonb; i int; ps jsonb := portal.posts();
-begin
-  if exists (select 1 from portal.settings where key = 'rinji_v3') then return; end if;
-  if not ps ? '医務' then
-    insert into portal.settings (key, value) values ('posts', ps || '["医務"]'::jsonb) on conflict (key) do update set value = excluded.value;
-  end if;
-  select value into f from portal.settings where key = 'forms';
-  if f is not null then
-    select (ord - 1)::int into i from jsonb_array_elements(coalesce(f -> 'types', '[]'::jsonb)) with ordinality s(x, ord) where x ->> 'id' = 'rinji' limit 1;
-    if i is not null then
-      if f -> 'types' -> i -> 'flow' = '[{"kind":"post","post":"理事長"}]'::jsonb then
-        f := jsonb_set(f, array['types', i::text, 'flow'], portal.rinji_type() -> 'flow');
-      end if;
-      f := jsonb_set(f, array['types', i::text, 'desc'], portal.rinji_type() -> 'desc');
-      update portal.settings set value = f where key = 'forms';
-    end if;
-  end if;
-  insert into portal.settings (key, value) values ('rinji_v3', 'true'::jsonb) on conflict (key) do nothing;
-end $$;
-
--- v1 の「発注と同時に記録する」関数は消す（承認の前に発注書を出す道を残さないため）
-drop function if exists public.api_rinji_record(jsonb);
-
--- 発注済みの印（1申請に1つ。発注書番号は重ならない）
-create table if not exists portal.rinji_orders (
-  req_no text primary key,
-  doc_no text not null unique,
-  ordered_by text not null,
-  ordered_name text not null default '',
-  ordered_at timestamptz not null default now()
-);
-alter table portal.rinji_orders add column if not exists received_at timestamptz;   -- 届いた（入荷を入れた）日時
-alter table portal.rinji_orders add column if not exists received_name text not null default '';
--- 医師が出した申請は発注先が空。発注書を出すときに事務が選んだ発注先（申請の中身は変えない）
-alter table portal.rinji_orders add column if not exists party text not null default '';
-alter table portal.rinji_orders enable row level security;
-revoke all on portal.rinji_orders from anon, authenticated;
-
-/** 臨時薬剤の申請を、だれの分まで見て発注できるか。理事・システムと、PEG で発注する人（rinji_users）は全部。ほかの人は自分の申請だけ */
-create or replace function portal.rinji_can_all(u portal.users) returns boolean
-language sql stable as $$
-  select u.role in ('理事', 'システム') or exists (
-    select 1 from portal.settings s, jsonb_array_elements_text(case when jsonb_typeof(s.value) = 'array' then s.value else '[]'::jsonb end) x
-    where s.key = 'rinji_users' and lower(x) = lower(u.id))
-$$;
-
-/** 臨時薬を申請できる人：発注の担当（事務）と、医師（カテゴリ「医師」の人・拠点の承認をする先生） */
-create or replace function portal.rinji_can_ask(u portal.users) returns boolean
-language sql stable as $$
-  select portal.rinji_can_all(u) or exists (select 1 from unnest(u.posts) x where x like '医務・%')
-    or exists (select 1 from portal.categories c where c.id = any(u.cats) and c.name like '%医師%')
-$$;
-
-/** 医師の申請が承認されたら、発注の担当（事務）にも知らせる（申請した本人への知らせは今までどおり） */
-create or replace function portal.rinji_tell_staff() returns trigger
-language plpgsql security definer set search_path = portal, extensions, pg_temp as $$
-begin
-  if new.data ->> 'type' = 'rinji' and new.data ? 'lines' then
-    perform portal.sh_queue(x.id, 'approved', new) from portal.users x
-      where x.status = '有効' and lower(x.id) <> lower(new.uid)
-        and not exists (select 1 from portal.users a where lower(a.id) = lower(new.uid) and portal.rinji_can_all(a))
-        and exists (select 1 from portal.settings s, jsonb_array_elements_text(case when jsonb_typeof(s.value) = 'array' then s.value else '[]'::jsonb end) y where s.key = 'rinji_users' and lower(y) = lower(x.id));
-  end if;
-  return null;
-end $$;
-drop trigger if exists rinji_tell_staff on portal.requests;
-create trigger rinji_tell_staff after update of status on portal.requests for each row when (new.status = '承認' and old.status is distinct from '承認') execute function portal.rinji_tell_staff();
-
-/** PEG で発注する人（事務）を決める（SQL Editor で）。例：select portal.set_rinji_users('komesu, jimu1'); 空にすると理事・システムだけ */
-create or replace function portal.set_rinji_users(ids text) returns text
-language plpgsql as $$
-declare arr jsonb; miss text;
-begin
-  select coalesce(jsonb_agg(distinct btrim(x)), '[]'::jsonb) into arr
-    from regexp_split_to_table(coalesce(ids, ''), '[,、\s]+') x where btrim(x) <> '';
-  select string_agg(x, '、') into miss from jsonb_array_elements_text(arr) x
-    where not exists (select 1 from portal.users u where lower(u.id) = lower(x));
-  if miss is not null then return 'このIDの人がいません：' || miss; end if;
-  insert into portal.settings (key, value) values ('rinji_users', arr) on conflict (key) do update set value = excluded.value;
-  return 'PEG で臨時薬剤を発注できる人：' || coalesce((select string_agg(u.name || '（' || u.id || '）', '、')
-    from portal.users u where lower(u.id) in (select lower(x) from jsonb_array_elements_text(arr) x)), 'なし（理事・システムだけ）');
-end $$;
-
-/** 臨時薬剤の申請を出す。a = [token, {base, party, requester, note, lines:[{name, spec, qty, unit, price, patientId, reason}]}]
-    → {ok, no, status}。呼ぶのは PEG 発注アシストのサーバー（本人のログインのまま）。発注書はまだ出ない */
-create or replace function public.api_rinji_request(a jsonb) returns jsonb
-language plpgsql security definer set search_path = portal, extensions, pg_temp as $$
-declare
-  u portal.users; f jsonb; t jsonb; p jsonb := a -> 1; ln jsonb; defs jsonb; clean jsonb;
-  items jsonb := '[]'::jsonb; lines jsonb := '[]'::jsonb; detail text := ''; i int := 0;
-  v_name text; v_spec text; v_unit text; v_qty text; v_price text; v_pid text; v_reason text;
-  v_base text; v_party text; v_req text; v_note text; v_no text; v_flow jsonb; v_urgent boolean; v_why text; v_label text; dups jsonb; v_state text; v_msg text; v_hint text;
-begin
-  u := portal.require_user(a ->> 0);
-  if not portal.rinji_can_ask(u) then return portal.fail('臨時薬を申請できるのは、医師と、発注の担当（診療事務）に登録された人だけです'); end if;
-  f := portal.forms();
-  t := coalesce(portal.find_type(f, 'rinji'), portal.rinji_type());
-  if jsonb_typeof(p) is distinct from 'object' then return portal.fail('申請の中身がありません'); end if;
-  v_base := left(btrim(coalesce(p ->> 'base', '')), 40);
-  v_party := left(btrim(coalesce(p ->> 'party', '')), 60);
-  v_req := left(btrim(coalesce(p ->> 'requester', '')), 40);
-  v_note := left(btrim(coalesce(p ->> 'note', '')), 500);
-  -- 急ぎ：拠点の先生の段を通さず、理事長に直接
-  v_urgent := portal.jbool(p -> 'urgent');
-  v_why := left(regexp_replace(btrim(coalesce(p ->> 'urgentWhy', '')), '\s+', ' ', 'g'), 200);
-  if v_urgent and v_why = '' then return portal.fail('急ぎの理由を入れてください'); end if;
-  if v_urgent then v_note := '【急ぎの理由】' || v_why || case when v_note <> '' then E'\n' || v_note else '' end; end if;
-  if v_base = '' then return portal.fail('拠点を選んでください'); end if;
-  -- 発注先は、医師なら空でよい（発注書を出すときに事務が選ぶ）
-  if v_party = '' and portal.rinji_can_all(u) then return portal.fail('発注先を選んでください'); end if;
-  if jsonb_typeof(p -> 'lines') is distinct from 'array' or jsonb_array_length(p -> 'lines') = 0 then
-    return portal.fail('発注する薬剤がありません');
-  end if;
-  if jsonb_array_length(p -> 'lines') > 30 then return portal.fail('1回に申請できるのは30行までです'); end if;
-  for ln in select x from jsonb_array_elements(p -> 'lines') x loop
-    i := i + 1;
-    v_name := regexp_replace(btrim(coalesce(ln ->> 'name', '')), '\s+', ' ', 'g');
-    v_spec := regexp_replace(btrim(coalesce(ln ->> 'spec', '')), '\s+', ' ', 'g');
-    v_unit := btrim(coalesce(ln ->> 'unit', ''));
-    v_qty := regexp_replace(coalesce(ln ->> 'qty', ''), '[,，\s]', '', 'g');
-    v_price := regexp_replace(coalesce(ln ->> 'price', ''), '[,，円\s]', '', 'g');
-    v_pid := btrim(coalesce(ln ->> 'patientId', ''));
-    v_reason := regexp_replace(btrim(coalesce(ln ->> 'reason', '')), '\s+', ' ', 'g');
-    if v_name = '' or char_length(v_name) > 100 or char_length(v_spec) > 100 or char_length(v_unit) > 10 then
-      return portal.fail(i || '行目：薬品名（100文字まで）・規格・単位を確かめてください');
-    end if;
-    if v_qty !~ '^\d{1,4}$' or v_qty::int < 1 then return portal.fail(i || '行目：数量は1以上の数字で入れてください'); end if;
-    if v_price !~ '^\d{0,8}$' then return portal.fail(i || '行目：単価は数字で入れてください（わからなければ空）'); end if;
-    -- 患者さんは名前ではなく ID だけ（英数字とハイフン）
-    if v_pid !~ '^[0-9A-Za-z-]{0,20}$' then return portal.fail(i || '行目：患者IDは数字（英数字）だけで入れてください。名前は書かないでください'); end if;
-    if char_length(v_reason) > 200 then return portal.fail(i || '行目：理由は200文字までです'); end if;
-    items := items || jsonb_build_array(jsonb_build_object(
-      'n', v_name || case when v_spec <> '' then ' ' || v_spec else '' end || case when v_unit <> '' then '（' || v_unit || '）' else '' end,
-      'p', coalesce(nullif(v_price, '')::int, 0), 'q', v_qty::int, 'u', ''));
-    lines := lines || jsonb_build_array(jsonb_build_object('name', v_name, 'spec', v_spec, 'unit', v_unit, 'qty', v_qty::int,
-      'price', case when v_price = '' then null else to_jsonb(v_price::int) end, 'patientId', v_pid, 'reason', v_reason)
-      || case when coalesce(ln ->> 'drugId', '') ~ '^\d{1,9}$' then jsonb_build_object('drugId', (ln ->> 'drugId')::int) else '{}'::jsonb end);
-    if v_pid <> '' or v_reason <> '' then
-      detail := detail || case when detail = '' then '' else E'\n' end || i || '. ' || v_name ||
-        case when v_pid <> '' then '　患者ID ' || v_pid else '' end || case when v_reason <> '' then '　理由：' || v_reason else '' end;
-    end if;
-  end loop;
-
-  -- 同じ薬が3日以内に申請・発注されていたら、申請の前に知らせる（checkDup のとき。だれの申請でも見る）
-  if portal.jbool(p -> 'checkDup') then
-    select jsonb_agg(jsonb_build_object('no', r.no, 'name', L ->> 'name', 'qty', L -> 'qty', 'unit', L ->> 'unit', 'by', r.uname, 'at', portal.fmt(r.submitted_at),
-        'status', case when exists (select 1 from portal.rinji_orders o where o.req_no = r.no) then '発注済み' else r.status end) order by r.submitted_at desc) into dups
-      from portal.requests r, jsonb_array_elements(r.data -> 'lines') L
-     where r.data ->> 'type' = 'rinji' and r.data ? 'lines' and r.status not in ('却下', '取り下げ', '差し戻し') and r.submitted_at > now() - interval '3 days'
-       and exists (select 1 from jsonb_array_elements(lines) M where lower(regexp_replace(normalize(M ->> 'name', NFKC), '\s', '', 'g')) = lower(regexp_replace(normalize(L ->> 'name', NFKC), '\s', '', 'g')));
-    if dups is not null then return jsonb_build_object('ok', false, 'needsConfirm', true, 'message', '同じ薬が3日以内に申請されています', 'dups', dups); end if;
-  end if;
-
-  defs := (f -> 'common') || (t -> 'fields');
-  clean := jsonb_build_object('dept', v_base, 'job', '', 'base', v_base, 'party', v_party, 'requester', v_req,
-    'items', portal.clean_items(items::text), 'detail', detail, 'note', v_note);
-  v_no := portal.next_no();
-  v_flow := case when jsonb_typeof(t -> 'flow') = 'array' and jsonb_array_length(t -> 'flow') > 0 then t -> 'flow' else '[{"kind":"riji"}]'::jsonb end;
-  if v_urgent then v_flow := '[{"kind":"post","post":"理事長"}]'::jsonb;
-  -- その拠点の承認をする先生が自分で出したときは、自分の段を通さず理事長へ
-  elsif ('医務・' || v_base) = any(u.posts) then
-    v_flow := coalesce((select jsonb_agg(x order by o) from jsonb_array_elements(v_flow) with ordinality e(x, o) where x ->> 'post' is distinct from '医務'), '[{"kind":"post","post":"理事長"}]'::jsonb);
-  else
-    if exists (select 1 from jsonb_array_elements(v_flow) x where x ->> 'post' = '医務')
-       and not exists (select 1 from portal.users x where x.status = '有効' and lower(x.id) <> lower(u.id) and ('医務・' || v_base) = any(x.posts)) then
-      return portal.fail('「' || v_base || '」の承認をする先生が決まっていません。理事が「設定」で決めてください（急ぎのときは、理事長に直接申請できます）');
-    end if;
-    select jsonb_agg(case when x ->> 'post' = '医務' then jsonb_set(x, '{post}', to_jsonb('医務・' || v_base)) else x end order by o) into v_flow
-      from jsonb_array_elements(v_flow) with ordinality e(x, o);
-  end if;
-  v_label := case when v_urgent then '【至急】' else '' end || (t ->> 'label');
-  insert into portal.requests (no, type_label, uid, uname, dept, job, status, body, data, steps, cur, ucats)
-    values (v_no, v_label, u.id, u.name, v_base, '', '承認待ち', portal.readable(defs, clean),
-      jsonb_build_object('type', 'rinji', 'label', v_label, 'urgent', v_urgent, 'ch', t ->> 'ch', 'range', 'null'::jsonb,
-        'defs', (select jsonb_agg(jsonb_build_object('k', x ->> 'k', 'label', x ->> 'label', 'type', x ->> 'type') order by ord)
-          from jsonb_array_elements(defs) with ordinality s(x, ord)),
-        'fields', clean, 'files', false, 'via', case when p ->> 'app' = 'yakuzai' then '臨時薬剤・在庫システム' else 'PEG発注アシスト' end, 'lines', lines),
-      v_flow, 0, u.cats);
-  perform portal.add_log(u.id, '臨時薬剤の申請', v_no, v_base || '・' || v_party);
-  perform portal.sh_advance(v_no);
-  perform portal.sh_queue_channel((select x from portal.requests x where x.no = v_no));
-  perform portal.sh_kick();
-  return jsonb_build_object('ok', true, 'no', v_no, 'status', (select status from portal.requests where no = v_no));
-exception when others then
-  get stacked diagnostics v_state = returned_sqlstate, v_msg = message_text, v_hint = pg_exception_hint;
-  return portal.err(v_state, v_msg, v_hint);
-end $$;
-
-/** 1件の申請を PEG に渡す形に */
-create or replace function portal.rinji_row(r portal.requests) returns jsonb
-language sql stable as $$
-  select jsonb_build_object('no', r.no, 'status', r.status, 'uname', r.uname, 'uid', r.uid,
-    'at', portal.fmt(r.submitted_at), 'atIso', to_char(r.submitted_at at time zone 'Asia/Tokyo', 'YYYY-MM-DD"T"HH24:MI:SS'),
-    'decidedAt', case when r.decided_at is null then '' else portal.fmt(r.decided_at) end,
-    'dname', coalesce(r.dname, ''), 'comment', coalesce(r.comment, ''),
-    'base', r.data -> 'fields' ->> 'base', 'party', coalesce((select nullif(o.party, '') from portal.rinji_orders o where o.req_no = r.no), r.data -> 'fields' ->> 'party', ''),
-    'requester', coalesce(r.data -> 'fields' ->> 'requester', ''), 'note', coalesce(r.data -> 'fields' ->> 'note', ''),
-    'lines', coalesce(r.data -> 'lines', '[]'::jsonb),
-    'order', (select jsonb_build_object('docNo', o.doc_no, 'by', o.ordered_name, 'byId', o.ordered_by, 'at', portal.fmt(o.ordered_at),
-        'receivedAt', case when o.received_at is null then '' else portal.fmt(o.received_at) end, 'receivedName', o.received_name)
-      from portal.rinji_orders o where o.req_no = r.no))
-$$;
-
-/** 見る人ごとの形：承認の進み具合・今この人が承認できるか */
-create or replace function portal.rinji_view(u portal.users, r portal.requests) returns jsonb
-language sql stable as $$
-  select portal.rinji_row(r) || jsonb_build_object('urgent', portal.jbool(r.data -> 'urgent'), 'canAct', portal.can_act(u, r),
-    -- 自分の番か（理事はどの段でも代わりに判定できるが、自分の番でないものは分けて見せる）
-    'myTurn', portal.can_act(u, r) and portal.step_match(r.steps -> r.cur, u, r.ucats),
-    'canWithdraw', r.status = '承認待ち' and lower(u.id) = lower(r.uid),
-    'steps', coalesce((select jsonb_agg(jsonb_build_object('label', portal.step_label(x), 'act', coalesce(x -> 'res' ->> 'act', ''),
-        'name', coalesce(x -> 'res' ->> 'name', ''), 'at', coalesce(x -> 'res' ->> 'at', ''), 'dairi', portal.jbool(x -> 'res' -> 'dairi'),
-        'reason', coalesce(x -> 'res' ->> 'reason', ''), 'comment', coalesce(x -> 'res' ->> 'comment', ''), 'current', r.status = '承認待ち' and ord - 1 = r.cur) order by ord)
-      from jsonb_array_elements(coalesce(r.steps, '[]'::jsonb)) with ordinality e(x, ord)), '[]'::jsonb))
-$$;
-
-/** 臨時薬剤の申請の一覧。a = [token, days]（初期 45 日）。理事・システム・rinji_users は全部、ほかの人は自分の申請だけ */
-create or replace function public.api_rinji_list(a jsonb) returns jsonb
-language plpgsql security definer set search_path = portal, extensions, pg_temp as $$
-declare u portal.users; d int; v_state text; v_msg text; v_hint text;
-begin
-  u := portal.require_user(a ->> 0);
-  d := least(greatest(coalesce(nullif(a ->> 1, '')::int, 45), 1), 400);
-  return jsonb_build_object('ok', true, 'canAll', portal.rinji_can_all(u), 'items', coalesce((
-    select jsonb_agg(portal.rinji_view(u, r) order by r.submitted_at desc)
-    from portal.requests r
-    where r.data ->> 'type' = 'rinji' and r.data ? 'lines'
-      and (r.submitted_at > now() - make_interval(days => d) or (r.status = '承認' and not exists (select 1 from portal.rinji_orders o where o.req_no = r.no)))
-      and (portal.rinji_can_all(u) or portal.can_see(u, r))), '[]'::jsonb));
-exception when others then
-  get stacked diagnostics v_state = returned_sqlstate, v_msg = message_text, v_hint = pg_exception_hint;
-  return portal.err(v_state, v_msg, v_hint);
-end $$;
-
-/** 承認された申請に「発注済み」を付ける（発注書を出す前に呼ぶ）。a = [token, 申請番号, 発注書番号, 発注先（申請で空のときだけ使う）]
-    承認されていない・もう発注済み・見られない申請は断る。→ {ok, item}（発注書を作る中身） */
-create or replace function public.api_rinji_ordered(a jsonb) returns jsonb
-language plpgsql security definer set search_path = portal, extensions, pg_temp as $$
-declare u portal.users; r portal.requests; v_doc text := left(btrim(coalesce(a ->> 2, '')), 30); v_party text := left(btrim(coalesce(a ->> 3, '')), 60); v_state text; v_msg text; v_hint text;
-begin
-  u := portal.require_user(a ->> 0);
-  perform pg_advisory_xact_lock(7201);
-  select * into r from portal.requests where no = a ->> 1 and data ->> 'type' = 'rinji' for update;
-  if r.no is null or not (portal.rinji_can_all(u) or r.uid = u.id) then return portal.fail('その申請は見つかりません'); end if;
-  if r.status <> '承認' then
-    return portal.fail('この申請（' || r.no || '）はまだ承認されていないので、発注書は出せません（今：' || r.status || '）');
-  end if;
-  if exists (select 1 from portal.rinji_orders where req_no = r.no) then
-    return portal.fail('この申請（' || r.no || '）は、もう発注済みです（' ||
-      (select o.ordered_name || '・' || portal.fmt(o.ordered_at) from portal.rinji_orders o where o.req_no = r.no) || '）');
-  end if;
-  if not portal.rinji_can_all(u) then return portal.fail('発注書を出せるのは、発注の担当（診療事務）に登録された人だけです'); end if;
-  if coalesce(r.data -> 'fields' ->> 'party', '') <> '' then v_party := '';
-  elsif v_party = '' then return portal.fail('発注先を選んでください'); end if;
-  -- 発注書番号：渡されなければここで決める（yyyyMMdd-RNN。その日の最大＋1）
-  if v_doc = '' then
-    v_doc := to_char(now() at time zone 'Asia/Tokyo', 'YYYYMMDD') || '-R';
-    v_doc := v_doc || lpad((coalesce((select max(substr(doc_no, 11)::int) from portal.rinji_orders where doc_no ~ ('^' || v_doc || '\d{1,4}$')), 0) + 1)::text, 2, '0');
-  end if;
-  if exists (select 1 from portal.rinji_orders where doc_no = v_doc) then
-    return portal.fail('この発注書番号（' || v_doc || '）は、もう使われています。もう一度押してください');
-  end if;
-  insert into portal.rinji_orders (req_no, doc_no, ordered_by, ordered_name, party) values (r.no, v_doc, u.id, u.name, v_party);
-  perform portal.add_log(u.id, '臨時薬剤の発注', r.no, v_doc);
-  return jsonb_build_object('ok', true, 'item', portal.rinji_row(r));
-exception when others then
-  get stacked diagnostics v_state = returned_sqlstate, v_msg = message_text, v_hint = pg_exception_hint;
-  return portal.err(v_state, v_msg, v_hint);
-end $$;
-
--- =====================================================================
--- 臨時薬剤・在庫システム（2026-12-29 理事長）。画面は yakuzai.html
---   薬剤の一覧・在庫（製造番号と使用期限ごと）・持ち出し／入荷／棚卸の記録・同じ成分の検索。
---   臨時薬の申請と承認は rinji.sql.tmpl（この前に流す）。
---   見る：ログインできる人は全員（医師も在庫を見られるように）。入れる：発注の担当（rinji_users）と理事・システム。
---   在庫の数が null ＝ まだ数えていない（0 とは別）。
--- =====================================================================
-
-create table if not exists portal.yk_drugs (
-  id int generated by default as identity primary key,
-  name text not null, key text not null,
-  generic text not null default '', gkey text not null default '',
-  form text not null default '', spec text not null default '', skey text not null default '',
-  pack_qty int, unit text not null default '個',
-  maker text not null default '', code text not null default '', yj text not null default '',
-  reg text not null default '',           -- 規制：麻薬・劇薬 など
-  cat text not null default '', jobi boolean not null default true,
-  mins jsonb not null default '{}'::jsonb, -- 拠点ごとの定数 {"金城町": 5}
-  note text not null default '', active boolean not null default true,
-  updated_by text not null default '', updated_at timestamptz not null default now(),
-  unique (key, skey)
-);
-alter table portal.yk_drugs add column if not exists party text not null default '';   -- いつもの発注先（SPD の履歴から。発注書を出すときの候補）
-create table if not exists portal.yk_lots (
-  id int generated by default as identity primary key,
-  drug_id int not null references portal.yk_drugs(id), base text not null,
-  lot text not null default '', exp date, qty int check (qty >= 0)
-);
-create unique index if not exists yk_lots_uq on portal.yk_lots (drug_id, base, lot, coalesce(exp, '9999-12-31'::date));
-create table if not exists portal.yk_moves (
-  id bigint generated by default as identity primary key,
-  at timestamptz not null default now(), day date not null, base text not null,
-  drug_id int not null references portal.yk_drugs(id), lot_id int not null references portal.yk_lots(id),
-  kind text not null check (kind in ('持ち出し', '入荷', '廃棄', '戻し', '棚卸')),
-  delta int not null, after_qty int not null,
-  by_id text not null, by_name text not null, who text not null default '', note text not null default '',
-  req_no text not null default '', batch text not null default '', canceled_at timestamptz, canceled_name text not null default ''
-);
-create index if not exists yk_moves_day on portal.yk_moves (base, day desc, id desc);
-create index if not exists yk_moves_batch on portal.yk_moves (batch) where batch <> '';
--- 名前 → 成分。src = seed（下書きの対応表）／list（薬価の一覧から取り込んだもの。年1〜2回入れ替える）
-create table if not exists portal.yk_names (
-  id bigint generated by default as identity primary key,
-  src text not null, batch text not null default '', name text not null, key text not null,
-  generic text not null default '', gkey text not null default '', yj text not null default '',
-  spec text not null default '', maker text not null default '', price text not null default ''
-);
-create index if not exists yk_names_gkey on portal.yk_names (gkey);
-create index if not exists yk_names_key on portal.yk_names (key);
--- 成分のまとまり。sim = 「組成が近い」だけで同じとは言えないもの（輸液など）。ok_* = 医師が確かめた印
-create table if not exists portal.yk_groups (
-  gkey text primary key, generic text not null, sim boolean not null default false,
-  ok_name text not null default '', ok_at timestamptz
-);
-do $$
-declare t text;
-begin
-  foreach t in array array['yk_drugs', 'yk_lots', 'yk_moves', 'yk_names', 'yk_groups'] loop
-    execute 'alter table portal.' || t || ' enable row level security';
-    execute 'revoke all on portal.' || t || ' from public';
-    if exists (select 1 from pg_roles where rolname = 'anon') then execute 'revoke all on portal.' || t || ' from anon, authenticated'; end if;
-  end loop;
-end $$;
-
-/** 名前のゆれをならす：全角半角・大文字小文字・ひらがなカタカナ・空白・かっこ・ハイフンや長音 */
-create or replace function portal.yk_key(t text) returns text
-language sql immutable as $$
-  select regexp_replace(translate(lower(normalize(coalesce(t, ''), NFKC)),
-    'ぁあぃいぅうぇえぉおかがきぎくぐけげこごさざしじすずせぜそぞただちぢっつづてでとどなにぬねのはばぱひびぴふぶぷへべぺほぼぽまみむめもゃやゅゆょよらりるれろわをんゔ',
-    'ァアィイゥウェエォオカガキギクグケゲコゴサザシジスズセゼソゾタダチヂッツヅテデトドナニヌネノハバパヒビピフブプヘベペホボポマミムメモャヤュユョヨラリルレロワヲンヴ'),
-    '[[:space:]()「」『』\[\]【】・,、./~〜ー‐‑‒–—―−-]', '', 'g')
-$$;
-
-/** 成分名をそろえる：薬価の一覧の正式な名前（ゲンタマイシン硫酸塩・アモキシシリン水和物）と、ふだんの名前を同じにする。
- *  配合薬は成分ごとに分けて並べ替え、「+」でつなぐ。かっこ書きのある分け方（ヘパリン（ロック用）など）は、そのまま別にしておく */
-create or replace function portal.yk_gkey(t text) returns text
-language plpgsql immutable as $$
-declare n text := regexp_replace(normalize(coalesce(t, ''), NFKC), '[[:space:]]|\((遺伝子組換え|人全血液由来)\)|\[[^\]]*\]', '', 'g'); x text; y text; out text[] := '{}';
-begin
-  if n ~ '\(' or n ~ '(液|輸液|電解質|製剤|ワクチン|アミノ酸)' then return portal.yk_key(n); end if;
-  foreach x in array regexp_split_to_array(n, '・') loop
-    loop
-      y := regexp_replace(x, '(水和物|無水物|二塩酸塩|塩酸塩|硫酸塩|酢酸塩|メシル酸塩|マレイン酸塩|フマル酸塩|酒石酸水素塩|酒石酸塩|コハク酸塩|臭化水素酸塩|クエン酸塩|リン酸塩|ベシル酸塩|トシル酸塩|硝酸塩|リン酸エステル|コハク酸エステル)$', '');
-      -- 「塩化ナトリウム」「炭酸水素ナトリウム」のように、塩そのものが薬のものは残す
-      if y = x and x ~ 'ナトリウム$' and (x !~ '(酸|塩化|化|水素|二|三)ナトリウム$' or x ~ '(ドロン酸|ヒアルロン酸|バルプロ酸)ナトリウム$') then y := regexp_replace(x, '(一|二)?ナトリウム$', ''); end if;
-      exit when y = x or char_length(y) < 3; x := y;
-    end loop;
-    if x <> '' then out := out || portal.yk_key(x); end if;
-  end loop;
-  return coalesce((select string_agg(distinct z, '+' order by z) from unnest(out) z), '');
-end $$;
-
--- 対応表の下書き（医師の確認前）。流すたびに入れ直す。医師が押した「確認」は残る
-do $$
-declare d jsonb := $seed$[
- ["アセトアミノフェン",0,"カロナール,アンヒバ,アルピニー,アセリオ,コカール,アセトアミノフェン"],
- ["維持液（3号液）",1,"ソリタ-T3,ソリタT3,ソルデム3A,ソルデム3AG,ソルデム3PG,KN3号,ヴィーン3G,アクチット,フィジオゾール3号,フィジオ35,ユエキンキープ"],
- ["開始液（1号液）",1,"ソリタ-T1,ソルデム1,KN1号"],
- ["酢酸リンゲル液",1,"ヴィーンF,ソルアセトF,ソリューゲンF"],
- ["酢酸リンゲル液（ブドウ糖入り）",1,"ヴィーンD,ソルアセトD,フィジオ140"],
- ["乳酸リンゲル液",1,"ラクテック,ソルラクト,ハルトマン"],
- ["生理食塩液",0,"生理食塩液,大塚生食注,生食注シリンジ,テルモ生食,生食"],
- ["注射用水",0,"注射用水,大塚蒸留水"],
- ["ブドウ糖",0,"大塚糖液,ブドウ糖注射液,テルモ糖注,光糖液"],
- ["塩化ナトリウム（高濃度・補正用）",0,"10%塩化ナトリウム,塩化ナトリウム注射液10%,塩化ナトリウム注10%,塩化Na補正液,塩化ナトリウム補正液"],
- ["高カロリー輸液（糖・アミノ酸・電解質・ビタミン）",1,"エルネオパ,フルカリック,ワンパル,ネオパレン"],
- ["末梢静脈栄養（アミノ酸・糖・電解質・ビタミン）",1,"ビーフリード,パレセーフ,パレプラス"],
- ["鉄剤（注射）",1,"フェジン,フェインジェクト,モノヴァー"],
- ["ヒドロモルフォン",0,"ナルベイン,ナルサス,ナルラピド,ヒドロモルフォン"],
- ["モルヒネ",0,"モルヒネ,アンペック,オプソ,MSコンチン"],
- ["フェンタニル",0,"フェンタニル,フェントス,デュロテップ,ワンデュロ,アブストラル,イーフェン"],
- ["オキシコドン",0,"オキシコドン,オキシコンチン,オキノーム,オキファスト"],
- ["ドブタミン",0,"ドブタミン,ドブトレックス,ドブポン"],
- ["セフトリアキソン",0,"セフトリアキソン,ロセフィン"],
- ["メロペネム",0,"メロペネム,メロペン"],
- ["フロセミド",0,"フロセミド,ラシックス"],
- ["ロキソプロフェン",0,"ロキソプロフェン,ロキソニン"],
- ["ジクロフェナク",0,"ジクロフェナク,ボルタレン"],
- ["デキサメタゾン",0,"デキサメタゾン,デカドロン,デキサート"],
- ["ベタメタゾン",0,"ベタメタゾン,リンデロン"],
- ["メトクロプラミド",0,"メトクロプラミド,プリンペラン"],
- ["ブチルスコポラミン",0,"ブチルスコポラミン,ブスコパン"],
- ["ハロペリドール",0,"ハロペリドール,セレネース"],
- ["ミダゾラム",0,"ミダゾラム,ドルミカム"],
- ["トラネキサム酸",0,"トラネキサム酸,トランサミン"],
- ["ラスクフロキサシン",0,"ラスクフロキサシン,ラスビック"],
- ["タゾバクタム・ピペラシリン",0,"タゾピペ,ゾシン"],
- ["バンコマイシン",0,"バンコマイシン"],
- ["セフェピム",0,"セフェピム,マキシピーム"],
- ["ミカファンギン",0,"ミカファンギン,ファンガード"],
- ["アシクロビル",0,"アシクロビル,ゾビラックス"],
- ["ダプトマイシン",0,"ダプトマイシン,キュビシン"],
- ["ヒドロコルチゾン",0,"ヒドロコルチゾン,ソル・コーテフ"],
- ["メチルプレドニゾロン",0,"メチルプレドニゾロン,ソル・メドロール"],
- ["プレドニゾロン",0,"プレドニゾロン,プレドニン"],
- ["オメプラゾール",0,"オメプラゾール,オメプラール"],
- ["ファモチジン",0,"ファモチジン,ガスター"],
- ["メコバラミン",0,"メコバラミン,メチコバール"],
- ["ヘパリン（ロック用）",0,"ヘパリンNaロック,ヘパリンロック"],
- ["ヘパリン",0,"ヘパリンNa注,ヘパリンナトリウム注"],
- ["リュープロレリン",0,"リュープロレリン,リュープリン"],
- ["リドカイン",0,"リドカイン,キシロカイン"],
- ["炭酸水素ナトリウム",0,"炭酸水素ナトリウム,メイロン"],
- ["ダルベポエチン アルファ",0,"ダルベポエチン,ネスプ"],
- ["デノスマブ",0,"デノスマブ,ランマーク,プラリア"],
- ["オクトレオチド",0,"オクトレオチド,サンドスタチン"],
- ["ドンペリドン",0,"ドンペリドン,ナウゼリン"],
- ["ビサコジル",0,"ビサコジル,テレミンソフト"],
- ["ジアゼパム",0,"ジアゼパム,ダイアップ,セルシン,ホリゾン"],
- ["ジメチルイソプロピルアズレン",0,"アズノール軟膏"],
- ["白色ワセリン",0,"白色ワセリン,プロペト"],
- ["アモキシシリン・クラブラン酸",0,"オーグメンチン"]
-]$seed$; g jsonb;
-begin
-  delete from portal.yk_names where src = 'seed';
-  for g in select x from jsonb_array_elements(d) x loop
-    insert into portal.yk_names (src, name, key, generic, gkey)
-      select distinct on (portal.yk_key(n)) 'seed', n, portal.yk_key(n), g ->> 0, portal.yk_gkey(g ->> 0) from regexp_split_to_table(g ->> 2, ',') n;
-    insert into portal.yk_groups (gkey, generic, sim) values (portal.yk_gkey(g ->> 0), g ->> 0, (g ->> 1) = '1')
-      on conflict (gkey) do update set generic = excluded.generic, sim = excluded.sim;
-  end loop;
-end $$;
-
-/** 薬の名前から成分を推す：対応表（いちばん長く合うもの）→ 薬価の一覧（名前がぴったり、または前から合うもの） */
-create or replace function portal.yk_guess(p_name text) returns text
-language sql stable as $$
-  select coalesce(
-    (select n.generic from portal.yk_names n where n.src = 'seed' and position(n.key in portal.yk_key(p_name)) > 0 order by char_length(n.key) desc limit 1),
-    (select n.generic from portal.yk_names n where n.src = 'list' and n.generic <> '' and char_length(portal.yk_key(p_name)) >= 4
-       and (n.key = portal.yk_key(p_name) or n.key like portal.yk_key(p_name) || '%') order by (n.key = portal.yk_key(p_name)) desc, char_length(n.key) limit 1), '')
-$$;
-
-/** 名前・成分で、うちにある薬を探す。how = name（名前が合う）／same（同じ成分）／near（組成が近い・その成分も入っている：医師に確認） */
-create or replace function portal.yk_match(q text) returns table (drug_id int, how text)
-language plpgsql stable as $$
-declare k text := portal.yk_key(q); g0 text := portal.yk_gkey(q); kk text; hit text[]; sd text; ex text[]; ct text[]; ys text[];
-begin
-  if char_length(k) < 2 then return; end if;
-  kk := '%' || replace(replace(replace(k, '\', '\\'), '%', '\%'), '_', '\_') || '%';
-  -- 薬価の一覧で名前が合うものの成分
-  hit := array(select distinct x.gkey from (select n.gkey from portal.yk_names n where n.src = 'list' and n.gkey <> '' and n.key like kk limit 2000) x);
-  -- 対応表で、いちばん長く合うもの（「大塚生食注」が「生食」と両方に合うなど）。一覧で配合薬と分かっているなら使わない（歯科用キシロカイン＝リドカイン＋アドレナリン）
-  select n.gkey into sd from portal.yk_names n where n.src = 'seed' and position(n.key in k) > 0 order by char_length(n.key) desc limit 1;
-  if sd is not null and cardinality(hit) > 0 and not sd = any(hit) and not exists (select 1 from unnest(hit) h where position('+' in h) = 0) then sd := null; end if;
-  if exists (select 1 from portal.yk_names n where n.gkey = g0) or exists (select 1 from portal.yk_drugs d where d.active and d.gkey = g0 and d.gkey <> '') then
-    ex := array[g0] || sd;   -- 成分名そのものを入れたとき
-  else
-    ex := hit || sd || array(select distinct n.gkey from portal.yk_names n where n.src = 'seed' and n.key like kk)
-              || array(select distinct d.gkey from portal.yk_drugs d where d.active and d.gkey <> '' and d.key like kk);
-  end if;
-  -- 成分名の途中まで合うもの。配合薬や分けてあるものは「同じ」と言わない
-  ct := array(select distinct n.gkey from portal.yk_names n where n.gkey like kk) || array(select distinct d.gkey from portal.yk_drugs d where d.active and d.gkey like kk);
-  -- 薬価コードの前7けた（成分と投与経路）が同じもの
-  ys := array(select distinct left(x.yj, 7) from (select n.yj from portal.yk_names n where n.src = 'list' and char_length(n.yj) >= 7 and n.key like kk limit 2000) x);
-  return query
-    select d.id, case when d.key like kk then 'name'
-        when d.gkey <> '' and (d.gkey = any(ex) or d.gkey = any(ct)) and coalesce((select g.sim from portal.yk_groups g where g.gkey = d.gkey), false) then 'near'
-        when d.gkey <> '' and d.gkey = any(ex) then 'same'
-        when d.gkey <> '' and d.gkey = any(ct) then case when position('+' in d.gkey) > 0 or d.generic ~ '[（(]|加|製剤|液$' then 'near' else 'same' end
-        when d.gkey <> '' and cardinality(hit) > 0 then 'near'   -- コードは近いが、成分名が違う
-        else 'same' end
-      from portal.yk_drugs d
-     where d.active and (d.key like kk or (d.gkey <> '' and (d.gkey = any(ex) or d.gkey = any(ct))) or (char_length(d.yj) >= 7 and left(d.yj, 7) = any(ys)));
-end $$;
-
-create or replace function portal.yk_config() returns jsonb
-language sql stable as $$
-  select coalesce((select value from portal.settings where key = 'yk_config'), $j${
-    "bases": [{"name": "金城町", "from": {"name": "医療法人真成会", "dept": "", "address": "", "tel": "", "fax": ""}},
-              {"name": "前田", "from": {"name": "", "dept": "", "address": "", "tel": "", "fax": ""}}],
-    "parties": [{"name": "沖縄東邦株式会社", "tel": "098-946-6000", "fax": "098-946-1040", "address": "〒903-0117 沖縄県中頭郡西原町字翁長834番地"},
-                {"name": "株式会社スズケン沖縄薬品", "tel": "098-835-6363", "fax": "098-835-6767", "address": "〒901-1105 沖縄県島尻郡南風原町字新川436番地1"},
-                {"name": "株式会社ダイコー沖縄", "tel": "098-890-2111", "fax": "098-890-2252", "address": "〒901-2223 沖縄県宜野湾市大山7丁目9-2"}]}$j$::jsonb)
-$$;
-
-/** 拠点の承認をする先生（役職「医務・拠点名」の人） */
-create or replace function portal.yk_doctor(p_base text) returns portal.users
-language sql stable as $$ select x.* from portal.users x where x.status = '有効' and ('医務・' || p_base) = any(x.posts) order by x.id limit 1 $$;
-
-create or replace function portal.yk_is_doctor(u portal.users) returns boolean
-language sql stable as $$ select exists (select 1 from unnest(u.posts) x where x like '医務・%') $$;
-
-/** 先生を付け替える（1つの拠点に1人）。空なら外す。役職の一覧にも足す（ユーザー管理で保存したときに消えないように） */
-create or replace function portal.yk_put_doctor(p_base text, p_id text) returns void
-language plpgsql as $$
-declare v_post text := '医務・' || p_base; ps jsonb := portal.posts();
-begin
-  update portal.users set posts = array_remove(posts, v_post), updated_at = now() where v_post = any(posts) and lower(id) <> lower(coalesce(p_id, ''));
-  if coalesce(p_id, '') = '' then return; end if;
-  if not ps ? v_post then
-    if jsonb_array_length(ps) >= 12 then perform portal.app_error('役職が12になっているので、足せません。様式の設定で使わない役職を消してください'); end if;
-    insert into portal.settings (key, value) values ('posts', ps || to_jsonb(v_post)) on conflict (key) do update set value = excluded.value;
-  end if;
-  update portal.users set posts = posts || v_post, updated_at = now() where lower(id) = lower(p_id) and status = '有効' and not v_post = any(posts);
-end $$;
-
-/** SQL Editor で先生を決める。ID か、名前のはじめ（1人に決まるとき）。例：select portal.set_yk_doctor('前田', '儀間'); */
-create or replace function portal.set_yk_doctor(p_base text, p_who text) returns text
-language plpgsql as $$
-declare ids text[]; w text := btrim(coalesce(p_who, ''));
-begin
-  if not exists (select 1 from jsonb_array_elements(portal.yk_config() -> 'bases') b where b ->> 'name' = p_base) then return 'その拠点はありません：' || coalesce(p_base, ''); end if;
-  if w = '' then return '先生の ID か名前を入れてください'; end if;
-  ids := array(select id from portal.users where status = '有効' and lower(id) = lower(w));
-  if cardinality(ids) = 0 then ids := array(select id from portal.users where status = '有効' and starts_with(name, w)); end if;
-  if cardinality(ids) = 0 then return '「' || w || '」の人がいません。先にポータルのユーザー管理で追加してください'; end if;
-  if cardinality(ids) > 1 then return '「' || w || '」の人が ' || cardinality(ids) || ' 人います。ID で入れてください：' || array_to_string(ids, '、'); end if;
-  perform portal.yk_put_doctor(p_base, ids[1]);
-  return p_base || ' の承認をする先生：' || (select name || '（' || id || '）' || case when coalesce(mm_username, '') = '' then '　※ Mattermost のユーザー名が入っていないので、お知らせは届きません' else '' end from portal.users where id = ids[1]);
-end $$;
-
-create or replace function portal.yk_doctors() returns jsonb
-language sql stable as $$
-  select coalesce(jsonb_object_agg(b ->> 'name', jsonb_build_object('id', (portal.yk_doctor(b ->> 'name')).id, 'name', (portal.yk_doctor(b ->> 'name')).name,
-      'mm', coalesce((portal.yk_doctor(b ->> 'name')).mm_username, '') <> '')) filter (where (portal.yk_doctor(b ->> 'name')).id is not null), '{}'::jsonb)
-  from jsonb_array_elements(portal.yk_config() -> 'bases') b
-$$;
-
-create or replace function portal.yk_staff(p_token text) returns portal.users
-language plpgsql as $$
-declare u portal.users;
-begin
-  u := portal.require_user(p_token);
-  if not portal.rinji_can_all(u) then perform portal.app_error('在庫を入れられるのは、発注・在庫の担当に登録された人だけです'); end if;
-  return u;
-end $$;
-
-create or replace function portal.yk_base_ok(p text) returns boolean
-language sql stable as $$ select exists (select 1 from jsonb_array_elements(portal.yk_config() -> 'bases') b where b ->> 'name' = p) $$;
-
-create or replace function portal.yk_drugs_json() returns jsonb
-language sql stable as $$
-  select coalesce(jsonb_agg(jsonb_build_object('id', d.id, 'name', d.name, 'generic', d.generic, 'gkey', d.gkey, 'form', d.form, 'spec', d.spec,
-      'packQty', d.pack_qty, 'unit', d.unit, 'maker', d.maker, 'code', d.code, 'reg', d.reg, 'cat', d.cat, 'jobi', d.jobi, 'mins', d.mins, 'note', d.note, 'party', d.party,
-      'sim', coalesce(g.sim, false), 'groupOk', coalesce(g.ok_name, ''),
-      'lots', coalesce((select jsonb_agg(jsonb_build_object('id', l.id, 'base', l.base, 'lot', l.lot, 'exp', coalesce(to_char(l.exp, 'YYYY-MM-DD'), ''), 'qty', l.qty)
-          order by l.exp nulls last, l.id) from portal.yk_lots l where l.drug_id = d.id and l.qty is distinct from 0), '[]'::jsonb),
-      -- 一度でも数えた拠点（全部 0 になったとき「まだ数えていない」と区別するため）
-      'counted', coalesce((select jsonb_agg(distinct l.base) from portal.yk_lots l where l.drug_id = d.id and l.qty is not null), '[]'::jsonb))
-      order by d.cat, d.name, d.spec), '[]'::jsonb)
-  from portal.yk_drugs d left join portal.yk_groups g on g.gkey = d.gkey and d.gkey <> '' where d.active
-$$;
-
-/** 画面を開くとき。a = [token] */
-create or replace function public.api_yk_load(a jsonb) returns jsonb
-language plpgsql security definer set search_path = portal, extensions, pg_temp as $$
-declare u portal.users; adm boolean; v_state text; v_msg text; v_hint text;
-begin
-  u := portal.require_user(a ->> 0);
-  adm := portal.can_manage(u);
-  return jsonb_build_object('ok', true, 'me', jsonb_build_object('id', u.id, 'name', u.name, 'staff', portal.rinji_can_all(u), 'canAsk', portal.rinji_can_ask(u), 'admin', adm, 'riji', u.role = '理事',
-      'canGroup', u.role = '理事' or portal.yk_is_doctor(u)),
-    'config', portal.yk_config(), 'drugs', portal.yk_drugs_json(),
-    'doctors', portal.yk_doctors(),
-    'list', coalesce((select value from portal.settings where key = 'yk_list'), 'null'::jsonb))
-    || case when adm then jsonb_build_object('staffIds', coalesce((select value from portal.settings where key = 'rinji_users'), '[]'::jsonb),
-      'users', (select jsonb_agg(jsonb_build_object('id', x.id, 'name', x.name) order by x.name) from portal.users x where x.status = '有効')) else '{}'::jsonb end;
-exception when others then
-  get stacked diagnostics v_state = returned_sqlstate, v_msg = message_text, v_hint = pg_exception_hint;
-  return portal.err(v_state, v_msg, v_hint);
-end $$;
-
-/** 検索。a = [token, 言葉] → hits：うちの薬、names：薬価の一覧で合う名前（在庫になくても成分が分かる） */
-create or replace function public.api_yk_search(a jsonb) returns jsonb
-language plpgsql security definer set search_path = portal, extensions, pg_temp as $$
-declare k text := portal.yk_key(left(a ->> 1, 80)); kk text; v_state text; v_msg text; v_hint text;
-begin
-  perform portal.require_user(a ->> 0);
-  kk := replace(replace(replace(k, '\', '\\'), '%', '\%'), '_', '\_');
-  return jsonb_build_object('ok', true,
-    'hits', coalesce((select jsonb_agg(jsonb_build_object('id', m.drug_id, 'how', m.how)) from portal.yk_match(left(a ->> 1, 80)) m), '[]'::jsonb),
-    'names', case when char_length(k) < 2 then '[]'::jsonb else coalesce((select jsonb_agg(jsonb_build_object('name', x.name, 'generic', x.generic, 'spec', x.spec, 'maker', x.maker, 'price', x.price, 'src', x.src))
-      from (select n.*, (n.key like kk || '%') pre from portal.yk_names n where n.key like '%' || kk || '%' or (n.src = 'list' and n.gkey like '%' || kk || '%')
-            order by pre desc, n.src, char_length(n.name), n.name limit 30) x), '[]'::jsonb) end);
-exception when others then
-  get stacked diagnostics v_state = returned_sqlstate, v_msg = message_text, v_hint = pg_exception_hint;
-  return portal.err(v_state, v_msg, v_hint);
-end $$;
-
-/** いくつかの名前について、うちにある同じ成分の薬。a = [token, [名前…]] → [[{id, how}…]…] */
-create or replace function public.api_yk_related(a jsonb) returns jsonb
-language plpgsql security definer set search_path = portal, extensions, pg_temp as $$
-declare out jsonb := '[]'::jsonb; n text; i int := 0; v_state text; v_msg text; v_hint text;
-begin
-  perform portal.require_user(a ->> 0);
-  if jsonb_typeof(a -> 1) is distinct from 'array' then return portal.fail('名前がありません'); end if;
-  for n in select x from jsonb_array_elements_text(a -> 1) x loop
-    i := i + 1; exit when i > 60;
-    out := out || jsonb_build_array(coalesce((select jsonb_agg(jsonb_build_object('id', m.drug_id, 'how', m.how)) from portal.yk_match(left(n, 100)) m), '[]'::jsonb));
-  end loop;
-  return jsonb_build_object('ok', true, 'related', out);
-exception when others then
-  get stacked diagnostics v_state = returned_sqlstate, v_msg = message_text, v_hint = pg_exception_hint;
-  return portal.err(v_state, v_msg, v_hint);
-end $$;
-
-/** 薬1件を整えて入れる（新しく or 直す）。返す：id。だめなら app_error */
-create or replace function portal.yk_put_drug(p jsonb, p_id int, p_by text) returns int
-language plpgsql as $$
-declare v_name text := left(regexp_replace(btrim(coalesce(p ->> 'name', '')), '\s+', ' ', 'g'), 100);
-  v_spec text := left(regexp_replace(btrim(coalesce(p ->> 'spec', '')), '\s+', ' ', 'g'), 100);
-  v_gen text := left(btrim(coalesce(p ->> 'generic', '')), 100); v_pack text := btrim(coalesce(p ->> 'packQty', '')); v_id int; v_mins jsonb := '{}'::jsonb; m record;
-begin
-  if v_name = '' then perform portal.app_error('薬品名を入れてください'); end if;
-  if v_pack !~ '^\d{0,5}$' or v_pack ~ '^0+$' then perform portal.app_error(v_name || '：入数は1以上の数字で入れてください'); end if;
-  if jsonb_typeof(p -> 'mins') = 'object' then
-    for m in select key k, value v from jsonb_each_text(p -> 'mins') loop
-      if coalesce(m.v, '') = '' then continue; end if;
-      if m.v !~ '^\d{1,5}$' or not portal.yk_base_ok(m.k) then perform portal.app_error(v_name || '：定数は数字で入れてください'); end if;
-      v_mins := v_mins || jsonb_build_object(m.k, m.v::int);
-    end loop;
-  end if;
-  if v_gen = '' then v_gen := portal.yk_guess(v_name); end if;
-  select id into v_id from portal.yk_drugs where key = portal.yk_key(v_name) and skey = portal.yk_key(v_spec);
-  if v_id is not null and p_id is not null and v_id <> p_id then perform portal.app_error('同じ薬品名・規格の薬が、もう登録されています'); end if;
-  if p_id is null and v_id is null then
-    insert into portal.yk_drugs (name, key, spec, skey) values (v_name, portal.yk_key(v_name), v_spec, portal.yk_key(v_spec)) returning id into v_id;
-  else v_id := coalesce(p_id, v_id); end if;
-  update portal.yk_drugs set name = v_name, key = portal.yk_key(v_name), spec = v_spec, skey = portal.yk_key(v_spec), generic = v_gen, gkey = portal.yk_gkey(v_gen),
-    form = left(btrim(coalesce(p ->> 'form', '')), 20), pack_qty = nullif(v_pack, '')::int, unit = coalesce(nullif(left(btrim(coalesce(p ->> 'unit', '')), 10), ''), '個'),
-    maker = left(btrim(coalesce(p ->> 'maker', '')), 60), code = left(btrim(coalesce(p ->> 'code', '')), 40), reg = left(btrim(coalesce(p ->> 'reg', '')), 20),
-    cat = left(btrim(coalesce(p ->> 'cat', '')), 40), jobi = coalesce((p ->> 'jobi')::boolean, true), mins = v_mins, note = left(btrim(coalesce(p ->> 'note', '')), 300), party = left(btrim(coalesce(p ->> 'party', '')), 60),
-    yj = coalesce((select n.yj from portal.yk_names n where n.src = 'list' and n.key = portal.yk_key(v_name) limit 1), ''),
-    active = true, updated_by = p_by, updated_at = now() where id = v_id;
-  if not found then perform portal.app_error('その薬は見つかりません'); end if;
-  return v_id;
-end $$;
-
-/** 薬の登録・直し。a = [token, {id?, name, …}]。{id, remove:true} で一覧から外す（在庫が残っていたら断る） */
-create or replace function public.api_yk_drug_save(a jsonb) returns jsonb
-language plpgsql security definer set search_path = portal, extensions, pg_temp as $$
-declare u portal.users; p jsonb := a -> 1; v_id int; v_state text; v_msg text; v_hint text;
-begin
-  u := portal.yk_staff(a ->> 0);
-  v_id := nullif(p ->> 'id', '')::int;
-  if portal.jbool(p -> 'remove') then
-    if exists (select 1 from portal.yk_lots where drug_id = v_id and qty > 0) then return portal.fail('在庫が残っているので外せません。先に持ち出し・廃棄・棚卸で 0 にしてください'); end if;
-    update portal.yk_drugs set active = false, updated_by = u.id, updated_at = now() where id = v_id;
-    perform portal.add_log(u.id, '薬剤を外す', v_id::text, (select name from portal.yk_drugs where id = v_id));
-  else
-    if v_id is null and exists (select 1 from portal.yk_drugs where active and key = portal.yk_key(p ->> 'name') and skey = portal.yk_key(p ->> 'spec')) then
-      return portal.fail('同じ薬品名・規格の薬が、もう登録されています');
-    end if;
-    v_id := portal.yk_put_drug(p, v_id, u.id);
-    perform portal.add_log(u.id, '薬剤の登録', v_id::text, p ->> 'name');
-  end if;
-  return jsonb_build_object('ok', true, 'id', v_id, 'drugs', portal.yk_drugs_json());
-exception when others then
-  get stacked diagnostics v_state = returned_sqlstate, v_msg = message_text, v_hint = pg_exception_hint;
-  return portal.err(v_state, v_msg, v_hint);
-end $$;
-
-create or replace function portal.yk_date(p text, what text) returns date
-language plpgsql immutable as $$
-begin
-  if coalesce(p, '') = '' then return null; end if;
-  if p !~ '^\d{4}-\d{2}-\d{2}$' then perform portal.app_error(what || 'の日付が正しくありません'); end if;
-  begin return p::date; exception when others then perform portal.app_error(what || 'の日付が正しくありません'); end;
-  return null;
-end $$;
-
-create or replace function portal.yk_lot(p_drug int, p_base text, p_lot text, p_exp date) returns portal.yk_lots
-language plpgsql as $$
-declare l portal.yk_lots; v text := left(btrim(coalesce(p_lot, '')), 40);
-begin
-  select * into l from portal.yk_lots where drug_id = p_drug and base = p_base and lot = v and exp is not distinct from p_exp;
-  if l.id is null then
-    -- ふつうの薬は最初の拠点（金城町）だけに置く。ほかの拠点に置けるのは麻薬だけ
-    if p_base <> (portal.yk_config() -> 'bases' -> 0 ->> 'name') and not exists (select 1 from portal.yk_drugs where id = p_drug and reg like '%麻薬%') then
-      perform portal.app_error('「' || (select name from portal.yk_drugs where id = p_drug) || '」は ' || (portal.yk_config() -> 'bases' -> 0 ->> 'name') || ' の在庫に入れてください（' || p_base || ' に置くのは麻薬だけ）');
-    end if;
-    insert into portal.yk_lots (drug_id, base, lot, exp) values (p_drug, p_base, v, p_exp) returning * into l;
-  end if;
-  return l;
-end $$;
-
-/** 出し入れ。a = [token, {base, kind, day, batch, reqNo?, lines:[{drugId, qty, lotId?, lot?, exp?, who?, note?}]}]
-    持ち出し・廃棄は期限の近いものから減らす（持ち出しは期限切れを使わない）。1行でもだめなら全部入れない */
-create or replace function public.api_yk_move(a jsonb) returns jsonb
-language plpgsql security definer set search_path = portal, extensions, pg_temp as $$
-declare u portal.users; p jsonb := a -> 1; v_kind text := p ->> 'kind'; v_base text := p ->> 'base'; v_day date; v_batch text := left(coalesce(p ->> 'batch', ''), 60);
-  ln jsonb; i int := 0; d portal.yk_drugs; l portal.yk_lots; q int; rest int; tk int; have int; n int := 0; v_today date := (now() at time zone 'Asia/Tokyo')::date; v_no text := coalesce(p ->> 'reqNo', ''); v_state text; v_msg text; v_hint text;
-begin
-  u := portal.yk_staff(a ->> 0);
-  if v_kind is null or v_kind not in ('持ち出し', '入荷', '廃棄', '戻し') then return portal.fail('種類を選んでください'); end if;
-  if not portal.yk_base_ok(v_base) then return portal.fail('拠点を選んでください'); end if;
-  v_day := coalesce(portal.yk_date(p ->> 'day', '日'), v_today);
-  if v_day > v_today or v_day < v_today - 60 then return portal.fail('日付は60日前から今日までで入れてください'); end if;
-  if jsonb_typeof(p -> 'lines') is distinct from 'array' or jsonb_array_length(p -> 'lines') = 0 then return portal.fail('入れる薬剤がありません'); end if;
-  if jsonb_array_length(p -> 'lines') > 100 then return portal.fail('1回に入れられるのは100行までです'); end if;
-  perform pg_advisory_xact_lock(7202);
-  -- 同じ送信が2回届いたとき（通信の切れ・二度押し）は、2回目を数えない
-  if v_batch <> '' and exists (select 1 from portal.yk_moves where batch = v_batch) then return jsonb_build_object('ok', true, 'again', true, 'drugs', portal.yk_drugs_json()); end if;
-  if v_no <> '' then
-    if v_kind <> '入荷' or not exists (select 1 from portal.rinji_orders where req_no = v_no) then return portal.fail('発注済みの申請が見つかりません'); end if;
-    if exists (select 1 from portal.rinji_orders where req_no = v_no and received_at is not null) then return portal.fail('この発注は、もう入荷を入れてあります'); end if;
-  end if;
-  for ln in select x from jsonb_array_elements(p -> 'lines') x loop
-    i := i + 1;
-    select * into d from portal.yk_drugs where id = nullif(ln ->> 'drugId', '')::int and active;
-    if d.id is null then perform portal.app_error(i || '行目：薬剤を選んでください'); end if;
-    if coalesce(ln ->> 'qty', '') !~ '^\d{1,5}$' or (ln ->> 'qty')::int < 1 then perform portal.app_error(i || '行目（' || d.name || '）：数は1以上の数字で入れてください'); end if;
-    q := (ln ->> 'qty')::int;
-    if v_kind in ('入荷', '戻し') then
-      if coalesce(ln ->> 'lotId', '') <> '' then
-        select * into l from portal.yk_lots where id = (ln ->> 'lotId')::int and drug_id = d.id and base = v_base;
-        if l.id is null then perform portal.app_error(i || '行目（' || d.name || '）：製造番号が見つかりません'); end if;
-      else
-        if not exists (select 1 from portal.yk_lots x where x.drug_id = d.id and x.base = v_base and x.lot = left(btrim(coalesce(ln ->> 'lot', '')), 40) and x.exp is not distinct from portal.yk_date(ln ->> 'exp', '使用期限')) then
-          insert into portal.yk_lots (drug_id, base, lot, exp, qty) values (d.id, v_base, left(btrim(coalesce(ln ->> 'lot', '')), 40), portal.yk_date(ln ->> 'exp', '使用期限'), 0);
-        end if;
-        l := portal.yk_lot(d.id, v_base, ln ->> 'lot', portal.yk_date(ln ->> 'exp', '使用期限'));
-      end if;
-      if l.qty is null then perform portal.app_error(i || '行目（' || d.name || '）：この分はまだ数を数えていません。先に「棚卸」で今の数を入れてください'); end if;
-      update portal.yk_lots set qty = l.qty + q where id = l.id;
-      insert into portal.yk_moves (day, base, drug_id, lot_id, kind, delta, after_qty, by_id, by_name, who, note, req_no, batch)
-        values (v_day, v_base, d.id, l.id, v_kind, q, l.qty + q, u.id, u.name, left(btrim(coalesce(ln ->> 'who', '')), 40), left(btrim(coalesce(ln ->> 'note', '')), 200), v_no, v_batch);
-    else
-      select coalesce(sum(x.qty), 0) into have from portal.yk_lots x where x.drug_id = d.id and x.base = v_base and x.qty > 0
-        and (coalesce(ln ->> 'lotId', '') = '' or x.id = (ln ->> 'lotId')::int) and (v_kind = '廃棄' or x.exp is null or x.exp >= v_day);
-      if have < q then
-        if have = 0 and exists (select 1 from portal.yk_lots x where x.drug_id = d.id and x.base = v_base and x.qty is null) then
-          perform portal.app_error(i || '行目（' || d.name || '）：まだ数を数えていません。先に「棚卸」で今の数を入れてください');
-        end if;
-        perform portal.app_error(i || '行目（' || d.name || '）：' || case when v_kind = '廃棄' then '在庫' else '使える在庫（期限内）' end || 'は ' || have || d.unit || ' です。数が合わないときは「棚卸」で直してから入れてください');
-      end if;
-      rest := q;
-      for l in select * from portal.yk_lots x where x.drug_id = d.id and x.base = v_base and x.qty > 0
-          and (coalesce(ln ->> 'lotId', '') = '' or x.id = (ln ->> 'lotId')::int) and (v_kind = '廃棄' or x.exp is null or x.exp >= v_day) order by x.exp nulls last, x.id loop
-        exit when rest = 0;
-        tk := least(rest, l.qty); rest := rest - tk;
-        update portal.yk_lots set qty = l.qty - tk where id = l.id;
-        insert into portal.yk_moves (day, base, drug_id, lot_id, kind, delta, after_qty, by_id, by_name, who, note, batch)
-          values (v_day, v_base, d.id, l.id, v_kind, -tk, l.qty - tk, u.id, u.name, left(btrim(coalesce(ln ->> 'who', '')), 40), left(btrim(coalesce(ln ->> 'note', '')), 200), v_batch);
-      end loop;
-    end if;
-    n := n + 1;
-  end loop;
-  if v_no <> '' then update portal.rinji_orders set received_at = now(), received_name = u.name where req_no = v_no; end if;
-  perform portal.add_log(u.id, '薬剤の' || v_kind, v_base, n || '品');
-  return jsonb_build_object('ok', true, 'n', n, 'drugs', portal.yk_drugs_json());
-exception when others then
-  get stacked diagnostics v_state = returned_sqlstate, v_msg = message_text, v_hint = pg_exception_hint;
-  return portal.err(v_state, v_msg, v_hint);
-end $$;
-
-/** 棚卸。a = [token, {base, lines:[{lotId, was, qty} | {drugId, lot, exp, qty}]}]。was＝画面で見ていた数（違っていたら、ほかの人が動かしたので断る） */
-create or replace function public.api_yk_count(a jsonb) returns jsonb
-language plpgsql security definer set search_path = portal, extensions, pg_temp as $$
-declare u portal.users; p jsonb := a -> 1; v_base text := p ->> 'base'; ln jsonb; l portal.yk_lots; d portal.yk_drugs; q int; n int := 0; diff int := 0; v_today date := (now() at time zone 'Asia/Tokyo')::date; v_state text; v_msg text; v_hint text;
-begin
-  u := portal.yk_staff(a ->> 0);
-  if not portal.yk_base_ok(v_base) then return portal.fail('拠点を選んでください'); end if;
-  if jsonb_typeof(p -> 'lines') is distinct from 'array' or jsonb_array_length(p -> 'lines') = 0 then return portal.fail('数を入れた薬剤がありません'); end if;
-  if jsonb_array_length(p -> 'lines') > 500 then return portal.fail('1回に入れられるのは500行までです'); end if;
-  perform pg_advisory_xact_lock(7202);
-  for ln in select x from jsonb_array_elements(p -> 'lines') x loop
-    if coalesce(ln ->> 'qty', '') !~ '^\d{1,5}$' then perform portal.app_error('数は0以上の数字で入れてください'); end if;
-    q := (ln ->> 'qty')::int;
-    if coalesce(ln ->> 'lotId', '') <> '' then
-      select * into l from portal.yk_lots where id = (ln ->> 'lotId')::int and base = v_base;
-      if l.id is null then perform portal.app_error('在庫の行が見つかりません。画面を最新にしてください'); end if;
-      select * into d from portal.yk_drugs where id = l.drug_id;
-      if ln ? 'was' and nullif(ln ->> 'was', '')::int is distinct from l.qty then perform portal.app_error(d.name || '：数えているあいだに、ほかの人が在庫を動かしました。最新にしてから入れ直してください'); end if;
-    else
-      select * into d from portal.yk_drugs where id = nullif(ln ->> 'drugId', '')::int and active;
-      if d.id is null then perform portal.app_error('薬剤が見つかりません'); end if;
-      l := portal.yk_lot(d.id, v_base, ln ->> 'lot', portal.yk_date(ln ->> 'exp', '使用期限'));
-      if coalesce(l.qty, 0) <> 0 then perform portal.app_error(d.name || '：同じ製造番号・期限の行がもうあります。その行に数を入れてください'); end if;
-    end if;
-    if l.qty is distinct from q and l.qty is not null then diff := diff + 1; end if;
-    update portal.yk_lots set qty = q where id = l.id;
-    insert into portal.yk_moves (day, base, drug_id, lot_id, kind, delta, after_qty, by_id, by_name, note)
-      values (v_today, v_base, d.id, l.id, '棚卸', q - coalesce(l.qty, 0), q, u.id, u.name, case when l.qty is null then '最初の数' else '' end);
-    n := n + 1;
-  end loop;
-  perform portal.add_log(u.id, '薬剤の棚卸', v_base, n || '行・差 ' || diff || '行');
-  return jsonb_build_object('ok', true, 'n', n, 'diff', diff, 'drugs', portal.yk_drugs_json());
-exception when others then
-  get stacked diagnostics v_state = returned_sqlstate, v_msg = message_text, v_hint = pg_exception_hint;
-  return portal.err(v_state, v_msg, v_hint);
-end $$;
-
-/** 出し入れの記録。a = [token, base, 日数] */
-create or replace function public.api_yk_moves(a jsonb) returns jsonb
-language plpgsql security definer set search_path = portal, extensions, pg_temp as $$
-declare u portal.users; dd int; v_state text; v_msg text; v_hint text;
-begin
-  u := portal.require_user(a ->> 0);
-  dd := least(greatest(coalesce(nullif(a ->> 2, '')::int, 14), 1), 400);
-  return jsonb_build_object('ok', true, 'moves', coalesce((select jsonb_agg(j) from (
-    select jsonb_build_object('id', m.id, 'day', to_char(m.day, 'YYYY-MM-DD'), 'at', portal.fmt(m.at), 'kind', m.kind, 'name', d.name, 'spec', d.spec, 'unit', d.unit,
-      'lot', l.lot, 'delta', m.delta, 'after', m.after_qty, 'by', m.by_name, 'who', m.who, 'note', m.note, 'reqNo', m.req_no, 'canceled', m.canceled_name,
-      'canCancel', portal.rinji_can_all(u) and m.canceled_at is null and m.kind <> '棚卸' and m.at > now() - interval '14 days') j
-    from portal.yk_moves m join portal.yk_drugs d on d.id = m.drug_id join portal.yk_lots l on l.id = m.lot_id
-    where m.base = a ->> 1 and m.day > (now() at time zone 'Asia/Tokyo')::date - dd order by m.day desc, m.id desc limit 1000) z), '[]'::jsonb));
-exception when others then
-  get stacked diagnostics v_state = returned_sqlstate, v_msg = message_text, v_hint = pg_exception_hint;
-  return portal.err(v_state, v_msg, v_hint);
-end $$;
-
-/** 入れまちがいの取り消し（14日以内・棚卸は不可・あとで棚卸した分は不可）。a = [token, 記録の id] */
-create or replace function public.api_yk_cancel(a jsonb) returns jsonb
-language plpgsql security definer set search_path = portal, extensions, pg_temp as $$
-declare u portal.users; m portal.yk_moves; l portal.yk_lots; v_state text; v_msg text; v_hint text;
-begin
-  u := portal.yk_staff(a ->> 0);
-  perform pg_advisory_xact_lock(7202);
-  select * into m from portal.yk_moves where id = (a ->> 1)::bigint for update;
-  if m.id is null or m.kind = '棚卸' or m.at < now() - interval '14 days' then return portal.fail('この記録は取り消せません'); end if;
-  if m.canceled_at is not null then return portal.fail('もう取り消してあります'); end if;
-  if exists (select 1 from portal.yk_moves x where x.lot_id = m.lot_id and x.id > m.id and x.kind = '棚卸') then
-    return portal.fail('このあとに棚卸で数え直しているので、取り消せません。数が違うときは棚卸で直してください');
-  end if;
-  select * into l from portal.yk_lots where id = m.lot_id;
-  if l.qty - m.delta < 0 then return portal.fail('もう持ち出されているので、取り消せません。棚卸で直してください'); end if;
-  update portal.yk_lots set qty = l.qty - m.delta where id = l.id;
-  update portal.yk_moves set canceled_at = now(), canceled_name = u.name where id = m.id;
-  -- 1つの発注の入荷を全部取り消したら、「届いた」も外す
-  if m.req_no <> '' and not exists (select 1 from portal.yk_moves x where x.req_no = m.req_no and x.canceled_at is null) then
-    update portal.rinji_orders set received_at = null, received_name = '' where req_no = m.req_no;
-  end if;
-  perform portal.add_log(u.id, '薬剤の記録の取り消し', m.id::text, m.kind);
-  return jsonb_build_object('ok', true, 'drugs', portal.yk_drugs_json());
-exception when others then
-  get stacked diagnostics v_state = returned_sqlstate, v_msg = message_text, v_hint = pg_exception_hint;
-  return portal.err(v_state, v_msg, v_hint);
-end $$;
-
-/** CSV の取り込み。a = [token, {base, rows:[{name, spec, …, lot, exp, qty}]}]。もうある薬・製造番号は二重に入れない。数えてある在庫は変えない */
-create or replace function public.api_yk_import(a jsonb) returns jsonb
-language plpgsql security definer set search_path = portal, extensions, pg_temp as $$
-declare u portal.users; p jsonb := a -> 1; v_base text := p ->> 'base'; r jsonb; v_id int; l portal.yk_lots; q text; nd int := 0; nl int := 0; sk int := 0; e date; had boolean; v_state text; v_msg text; v_hint text;
-begin
-  u := portal.yk_staff(a ->> 0);
-  if not portal.yk_base_ok(v_base) then return portal.fail('拠点を選んでください'); end if;
-  if jsonb_typeof(p -> 'rows') is distinct from 'array' or jsonb_array_length(p -> 'rows') > 300 then return portal.fail('取り込みは1回300行までです'); end if;
-  perform pg_advisory_xact_lock(7202);
-  for r in select x from jsonb_array_elements(p -> 'rows') x loop
-    select id into v_id from portal.yk_drugs where active and key = portal.yk_key(r ->> 'name') and skey = portal.yk_key(r ->> 'spec');
-    if v_id is null then v_id := portal.yk_put_drug(r || case when coalesce(r ->> 'min', '') <> '' then jsonb_build_object('mins', jsonb_build_object(v_base, r ->> 'min')) else '{}'::jsonb end, null, u.id); nd := nd + 1;
-    elsif btrim(coalesce(r ->> 'party', '')) <> '' then update portal.yk_drugs set party = left(btrim(r ->> 'party'), 60) where id = v_id and party = ''; end if;   -- もうある薬は、空の発注先だけ足す
-    e := portal.yk_date(r ->> 'exp', '「' || (r ->> 'name') || '」の使用期限');
-    q := btrim(coalesce(r ->> 'qty', ''));
-    if q !~ '^\d{0,5}$' then perform portal.app_error('「' || (r ->> 'name') || '」：数は数字で入れてください'); end if;
-    had := exists (select 1 from portal.yk_lots where drug_id = v_id and base = v_base and lot = left(btrim(coalesce(r ->> 'lot', '')), 40) and exp is not distinct from e);
-    l := portal.yk_lot(v_id, v_base, r ->> 'lot', e);
-    if had and (l.qty is not null or q = '') then sk := sk + 1; continue; end if;
-    if not had then nl := nl + 1; end if;
-    if q <> '' then
-      update portal.yk_lots set qty = q::int where id = l.id;
-      insert into portal.yk_moves (day, base, drug_id, lot_id, kind, delta, after_qty, by_id, by_name, note)
-        values ((now() at time zone 'Asia/Tokyo')::date, v_base, v_id, l.id, '棚卸', q::int, q::int, u.id, u.name, 'CSV から');
-    end if;
-  end loop;
-  perform portal.add_log(u.id, '薬剤の取り込み', v_base, nd || '品・' || nl || '行');
-  return jsonb_build_object('ok', true, 'newDrugs', nd, 'newLots', nl, 'skipped', sk, 'drugs', portal.yk_drugs_json());
-exception when others then
-  get stacked diagnostics v_state = returned_sqlstate, v_msg = message_text, v_hint = pg_exception_hint;
-  return portal.err(v_state, v_msg, v_hint);
-end $$;
-
-/** 薬価の一覧（年1〜2回）。分けて送る → 最後に入れ替える。a = [token, 印, [[品名, 成分名, コード, 規格, メーカー, 薬価]…]] */
-create or replace function public.api_yk_list_put(a jsonb) returns jsonb
-language plpgsql security definer set search_path = portal, extensions, pg_temp set statement_timeout = '60s' as $$
-declare u portal.users; n int; b text := a ->> 1; v_state text; v_msg text; v_hint text;
-begin
-  u := portal.yk_staff(a ->> 0);
-  if coalesce(b, '') !~ '^[A-Za-z0-9]{8,40}$' or jsonb_typeof(a -> 2) is distinct from 'array' or jsonb_array_length(a -> 2) > 1000 then return portal.fail('一覧の形が正しくありません'); end if;
-  delete from portal.yk_names where src = 'wait' and batch <> b;   -- 途中でやめた分
-  insert into portal.yk_names (src, batch, name, key, generic, gkey, yj, spec, maker, price)
-    select 'wait', b, left(x ->> 0, 150), portal.yk_key(left(x ->> 0, 150)), left(coalesce(x ->> 1, ''), 200), portal.yk_gkey(left(x ->> 1, 200)), left(coalesce(x ->> 2, ''), 20),
-      left(coalesce(x ->> 3, ''), 80), left(coalesce(x ->> 4, ''), 60), left(coalesce(x ->> 5, ''), 20)
-    from jsonb_array_elements(a -> 2) x where btrim(coalesce(x ->> 0, '')) <> '';
-  get diagnostics n = row_count;
-  return jsonb_build_object('ok', true, 'n', n);
-exception when others then
-  get stacked diagnostics v_state = returned_sqlstate, v_msg = message_text, v_hint = pg_exception_hint;
-  return portal.err(v_state, v_msg, v_hint);
-end $$;
-
-/** 送り終わった一覧に入れ替える。a = [token, 印, 送った件数, 一覧の名前]。件数が合わなければ入れ替えない（前の一覧が残る） */
-create or replace function public.api_yk_list_done(a jsonb) returns jsonb
-language plpgsql security definer set search_path = portal, extensions, pg_temp set statement_timeout = '60s' as $$
-declare u portal.users; n int; g int; info jsonb; v_state text; v_msg text; v_hint text;
-begin
-  u := portal.yk_staff(a ->> 0);
-  perform pg_advisory_xact_lock(7203);
-  select count(*) into n from portal.yk_names where src = 'wait' and batch = a ->> 1;
-  if n = 0 or n <> (a ->> 2)::int then return portal.fail('途中で切れたようです（' || n || '／' || (a ->> 2) || '件）。もう一度取り込んでください。前の一覧はそのまま使えます'); end if;
-  delete from portal.yk_names where src = 'list';
-  update portal.yk_names set src = 'list' where src = 'wait' and batch = a ->> 1;
-  update portal.yk_drugs d set generic = portal.yk_guess(d.name) where d.generic = '';
-  update portal.yk_drugs d set gkey = portal.yk_gkey(d.generic), yj = coalesce((select x.yj from portal.yk_names x where x.src = 'list' and x.key = d.key limit 1), '')
-   where d.id is not null;   -- Supabase は where のない update を止める（safeupdate）
-  select count(*) into g from portal.yk_drugs where active and generic = '';
-  info := jsonb_build_object('label', left(coalesce(a ->> 3, ''), 100), 'n', n, 'at', portal.fmt(now()), 'by', u.name);
-  insert into portal.settings (key, value) values ('yk_list', info) on conflict (key) do update set value = excluded.value;
-  perform portal.add_log(u.id, '薬価の一覧の入れ替え', '', n || '件');
-  return jsonb_build_object('ok', true, 'list', info, 'noGeneric', g, 'drugs', portal.yk_drugs_json());
-exception when others then
-  get stacked diagnostics v_state = returned_sqlstate, v_msg = message_text, v_hint = pg_exception_hint;
-  return portal.err(v_state, v_msg, v_hint);
-end $$;
-
-/** 成分のまとまりを医師が確かめた印。a = [token, gkey]（理事・拠点の先生） */
-create or replace function public.api_yk_group_ok(a jsonb) returns jsonb
-language plpgsql security definer set search_path = portal, extensions, pg_temp as $$
-declare u portal.users; v_state text; v_msg text; v_hint text;
-begin
-  u := portal.require_user(a ->> 0);
-  if not (u.role = '理事' or portal.yk_is_doctor(u)) then return portal.fail('成分のまとまりを確認できるのは、理事と拠点の先生だけです'); end if;
-  insert into portal.yk_groups (gkey, generic, ok_name, ok_at)
-    select d.gkey, d.generic, u.name, now() from portal.yk_drugs d where d.gkey = a ->> 1 and d.gkey <> '' limit 1
-    on conflict (gkey) do update set ok_name = u.name, ok_at = now();
-  if not found then return portal.fail('成分が見つかりません'); end if;
-  perform portal.add_log(u.id, '成分の確認', a ->> 1, '');
-  return jsonb_build_object('ok', true, 'drugs', portal.yk_drugs_json());
-exception when others then
-  get stacked diagnostics v_state = returned_sqlstate, v_msg = message_text, v_hint = pg_exception_hint;
-  return portal.err(v_state, v_msg, v_hint);
-end $$;
-
-/** 設定（理事・システム）。a = [token, {bases, parties, staff:[ID…], doctors:{拠点: ID}}]。先生を変えられるのは理事だけ（役職を付けるのと同じ決まり） */
-create or replace function public.api_yk_config_save(a jsonb) returns jsonb
-language plpgsql security definer set search_path = portal, extensions, pg_temp as $$
-declare u portal.users; p jsonb := a -> 1; x jsonb; bs jsonb := '[]'::jsonb; ps jsonb := '[]'::jsonb; nm text; st jsonb; old text; dr jsonb; was jsonb := portal.yk_doctors(); m record; v_state text; v_msg text; v_hint text;
-begin
-  u := portal.require_admin(a ->> 0);
-  for x in select e from jsonb_array_elements(p -> 'bases') e loop
-    nm := btrim(coalesce(x ->> 'name', ''));
-    if nm = '' then continue; end if;
-    if char_length(nm) > 7 then return portal.fail('拠点の名前は7文字までです：' || nm); end if;
-    if exists (select 1 from jsonb_array_elements(bs) y where y ->> 'name' = nm) then return portal.fail('同じ名前の拠点があります：' || nm); end if;
-    bs := bs || jsonb_build_array(jsonb_build_object('name', nm, 'from', jsonb_build_object(
-      'name', left(btrim(coalesce(x -> 'from' ->> 'name', '')), 60), 'dept', left(btrim(coalesce(x -> 'from' ->> 'dept', '')), 40), 'address', left(btrim(coalesce(x -> 'from' ->> 'address', '')), 120),
-      'tel', left(btrim(coalesce(x -> 'from' ->> 'tel', '')), 30), 'fax', left(btrim(coalesce(x -> 'from' ->> 'fax', '')), 30))));
-  end loop;
-  if jsonb_array_length(bs) = 0 then return portal.fail('拠点を1つ以上入れてください'); end if;
-  select string_agg(distinct l.base, '、') into old from portal.yk_lots l where l.qty is distinct from 0 and not exists (select 1 from jsonb_array_elements(bs) y where y ->> 'name' = l.base);
-  if old is not null then return portal.fail('在庫が残っている拠点は、消したり名前を変えたりできません：' || old); end if;
-  for x in select e from jsonb_array_elements(p -> 'parties') e loop
-    nm := left(btrim(coalesce(x ->> 'name', '')), 60);
-    if nm = '' then continue; end if;
-    if exists (select 1 from jsonb_array_elements(ps) y where y ->> 'name' = nm) then return portal.fail('同じ名前の発注先があります：' || nm); end if;
-    ps := ps || jsonb_build_array(jsonb_build_object('name', nm, 'tel', left(btrim(coalesce(x ->> 'tel', '')), 30), 'fax', left(btrim(coalesce(x ->> 'fax', '')), 30), 'address', left(btrim(coalesce(x ->> 'address', '')), 120)));
-  end loop;
-  select coalesce(jsonb_agg(v.id), '[]'::jsonb) into st from portal.users v
-    where lower(v.id) in (select lower(s) from jsonb_array_elements_text(case when jsonb_typeof(p -> 'staff') = 'array' then p -> 'staff' else '[]'::jsonb end) s);
-  dr := case when jsonb_typeof(p -> 'doctors') = 'object' then p -> 'doctors' else '{}'::jsonb end;
-  for m in select y ->> 'name' base, coalesce(dr ->> (y ->> 'name'), '') want from jsonb_array_elements(bs) y loop
-    if not dr ? m.base or m.want = coalesce(was -> m.base ->> 'id', '') then continue; end if;
-    if u.role <> '理事' then return portal.fail('承認をする先生を変えられるのは、理事だけです'); end if;
-    if m.want <> '' and not exists (select 1 from portal.users v where lower(v.id) = lower(m.want) and v.status = '有効') then return portal.fail(m.base || 'の先生が見つかりません'); end if;
-    perform portal.yk_put_doctor(m.base, m.want);
-    perform portal.add_log(u.id, '薬剤の承認をする先生', m.want, m.base);
-  end loop;
-  insert into portal.settings (key, value) values ('yk_config', jsonb_build_object('bases', bs, 'parties', ps)) on conflict (key) do update set value = excluded.value;
-  insert into portal.settings (key, value) values ('rinji_users', st) on conflict (key) do update set value = excluded.value;
-  perform portal.add_log(u.id, '薬剤システムの設定', '', '');
-  return jsonb_build_object('ok', true, 'config', portal.yk_config(), 'staffIds', st);
-exception when others then
-  get stacked diagnostics v_state = returned_sqlstate, v_msg = message_text, v_hint = pg_exception_hint;
-  return portal.err(v_state, v_msg, v_hint);
-end $$;
-
--- 前に入れた分の成分の鍵を、今の決まりで作り直す
-update portal.yk_names set gkey = portal.yk_gkey(generic) where gkey <> portal.yk_gkey(generic);
-update portal.yk_drugs set gkey = portal.yk_gkey(generic) where gkey <> portal.yk_gkey(generic);
-update portal.yk_groups g set gkey = portal.yk_gkey(g.generic) where g.gkey <> portal.yk_gkey(g.generic) and not exists (select 1 from portal.yk_groups h where h.gkey = portal.yk_gkey(g.generic))
-  and g.gkey = (select min(h.gkey) from portal.yk_groups h where portal.yk_gkey(h.generic) = portal.yk_gkey(g.generic));
-
--- 画面（anon）から呼べるのは api_ だけ。portal の部品は呼べない
-do $$
-declare fn text;
-begin
-  for fn in select p.oid::regprocedure::text from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'portal' and (p.proname like 'yk\_%' or p.proname like 'rinji\_%' or p.proname in ('set_yk_doctor', 'set_rinji_users')) loop
-    execute 'revoke all on function ' || fn || ' from public';
-  end loop;
-  for fn in select p.oid::regprocedure::text from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'public' and (p.proname like 'api\_yk\_%' or p.proname like 'api\_rinji\_%') loop
-    execute 'revoke all on function ' || fn || ' from public';
-    if exists (select 1 from pg_roles where rolname = 'anon') then execute 'grant execute on function ' || fn || ' to anon'; end if;
-    if exists (select 1 from pg_roles where rolname = 'authenticated') then execute 'grant execute on function ' || fn || ' to authenticated'; end if;
-  end loop;
-end $$;
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>臨時薬剤・在庫</title>
+<!-- 臨時薬剤・在庫システム（2026-12-29）。同じファイルを本番と test/ の両方に置く。test/ の下にあるときだけ試し用のデータベースにつながる -->
+<style>
+:root{--bg:#f3f5f6;--card:#fff;--fg:#1c2326;--sub:#5d686d;--line:#dbe1e4;--ac:#00695c;--ac-s:#e0f1ee;--ng:#b3261e;--ng-s:#fcebe9;--wa:#8a5200;--wa-s:#fff3dc;--ok:#1b7a3a;--ok-s:#e4f4e8;--nar:#6a2ba8;--nar-s:#f1e7fb}
+@media (prefers-color-scheme:dark){:root{--bg:#121617;--card:#1b2123;--fg:#e6ebec;--sub:#9ba7ab;--line:#30383b;--ac:#66c7b7;--ac-s:#17342f;--ng:#ff9d94;--ng-s:#3d201d;--wa:#ffcb80;--wa-s:#3a2c14;--ok:#86d19b;--ok-s:#18321f;--nar:#d0aef2;--nar-s:#2e2040}}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.6 "Hiragino Sans","Noto Sans JP","Yu Gothic UI",Meiryo,sans-serif}
+button,input,select,textarea{font:inherit;color:inherit}
+header{background:var(--card);border-bottom:1px solid var(--line);position:sticky;top:0;z-index:20}
+.wrap{max-width:1040px;margin:0 auto;padding:0 16px}
+.top{display:flex;align-items:center;gap:12px;padding-top:10px;flex-wrap:wrap}
+.top h1{font-size:18px;margin:0;flex:1 1 auto}
+.who{font-size:13px;color:var(--sub)}
+nav{display:flex;gap:2px;overflow-x:auto;margin-top:6px}
+nav button{border:0;background:none;padding:10px 12px;min-height:44px;white-space:nowrap;color:var(--sub);border-bottom:3px solid transparent;cursor:pointer;font-weight:600}
+nav button[aria-current=page]{color:var(--ac);border-color:var(--ac)}
+.n{display:inline-block;min-width:20px;padding:0 6px;border-radius:10px;background:var(--ng);color:#fff;font-size:12px;line-height:20px;text-align:center;margin-left:5px}
+@media (prefers-color-scheme:dark){.n{color:#1b2123}}
+#test{background:#a3181f;color:#fff;text-align:center;font-weight:700;font-size:14px;padding:4px}
+main{padding-top:18px;padding-bottom:80px}
+h2{font-size:17px;margin:26px 0 8px}
+h2:first-child{margin-top:0}
+p{margin:0 0 10px}
+.sub{color:var(--sub);font-size:14px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px 16px;margin-bottom:12px}
+.btn{border:1px solid var(--ac);background:var(--ac);color:#fff;border-radius:8px;min-height:44px;padding:8px 18px;font-weight:700;cursor:pointer}
+@media (prefers-color-scheme:dark){.btn{color:#0d1a18}}
+.btn.g{background:var(--card);color:var(--ac)}
+.btn.r{background:var(--card);color:var(--ng);border-color:var(--ng)}
+.btn.s{min-height:36px;padding:4px 12px;font-size:14px}
+.btn:disabled{opacity:.5;cursor:default}
+:focus-visible{outline:3px solid var(--ac);outline-offset:2px}
+input,select,textarea{background:var(--card);border:1px solid #8d999e;border-radius:8px;padding:8px 10px;min-height:44px;width:100%}
+input[type=checkbox],input[type=radio]{width:20px;min-height:20px;height:20px;margin:0;vertical-align:-4px;accent-color:var(--ac)}
+label.f{display:block;font-size:13px;font-weight:700;color:var(--sub)}
+label.f>*{display:block;margin-top:3px;color:var(--fg);font-weight:400;font-size:16px}
+.row{display:grid;gap:10px;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));margin-bottom:10px}
+.bar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:10px 0}
+.bar select,.bar input{width:auto}
+#q{font-size:20px;min-height:54px}
+.dr{display:grid;grid-template-columns:1fr auto;gap:4px 16px;align-items:start}
+.dr b.nm{font-size:17px}
+.qty{text-align:right;white-space:nowrap}
+.qty b{font-size:24px;font-variant-numeric:tabular-nums}
+.qty.z b{color:var(--ng)}
+.qty small{display:block;color:var(--sub);font-size:12px}
+.lots{grid-column:1/-1;font-size:14px;color:var(--sub);display:flex;flex-wrap:wrap;gap:2px 18px;font-variant-numeric:tabular-nums}
+.tag{display:inline-block;font-size:12px;font-weight:700;border-radius:5px;padding:1px 7px;margin:0 4px 2px 0;background:var(--line);vertical-align:2px}
+.tag.near,.tag.wa{background:var(--wa-s);color:var(--wa)}.tag.same,.tag.ok{background:var(--ok-s);color:var(--ok)}.tag.nar{background:var(--nar-s);color:var(--nar)}.tag.ng{background:var(--ng-s);color:var(--ng)}.tag.ac{background:var(--ac-s);color:var(--ac)}
+.note{border-radius:8px;padding:10px 12px;background:var(--ac-s);font-size:14px;margin-bottom:12px}
+.note.wa{background:var(--wa-s);color:var(--wa)}.note.ng{background:var(--ng-s);color:var(--ng)}
+.tw{overflow-x:auto;background:var(--card);border:1px solid var(--line);border-radius:10px;margin-bottom:12px}
+table{border-collapse:collapse;width:100%;font-size:14px}
+th,td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--line);vertical-align:top}
+th{color:var(--sub);font-size:12px;white-space:nowrap}
+td.r,th.r{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+td input{min-height:40px;min-width:76px}
+tr:last-child td{border-bottom:0}
+.x{text-decoration:line-through;opacity:.6}
+.pick{position:relative}
+.sg{position:absolute;left:0;right:0;top:100%;z-index:15;background:var(--card);border:1px solid var(--line);border-radius:8px;box-shadow:0 8px 24px #0003;max-height:300px;overflow:auto;margin-top:2px}
+.sg button{display:block;width:100%;text-align:left;border:0;border-bottom:1px solid var(--line);background:none;padding:8px 12px;min-height:44px;cursor:pointer}
+.sg button:hover,.sg button:focus{background:var(--ac-s)}
+.sg small{color:var(--sub)}
+.steps{display:flex;flex-wrap:wrap;gap:4px 8px;font-size:13px;margin:6px 0;align-items:center}
+.line{border-top:1px solid var(--line);padding:12px 0}
+.line:first-child{border-top:0;padding-top:0}
+.rel{border-left:3px solid var(--ok);padding:4px 0 4px 10px;margin:6px 0;font-size:14px}
+.err{color:var(--ng);white-space:pre-wrap;font-weight:700}
+#login{max-width:380px;margin:12vh auto 0;padding:0 16px}
+#toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:var(--fg);color:var(--bg);padding:12px 20px;border-radius:8px;z-index:60;max-width:90vw;white-space:pre-wrap}
+#toast.bad{background:#a3181f;color:#fff}
+dialog{border:0;border-radius:12px;background:var(--card);color:var(--fg);padding:20px;width:min(640px,94vw);max-height:90vh;overflow:auto}
+dialog::backdrop{background:#0007}
+#print{display:none}
+@media(max-width:560px){.wrap{padding:0 12px}.card{padding:12px}}
+@media print{
+ body{background:#fff;color:#000}body>*:not(#print){display:none!important}#print{display:block;font-size:11pt}
+ @page{size:A4;margin:14mm}
+ #print table{font-size:10.5pt}#print th,#print td{border:1px solid #000;color:#000}
+ #print h1{text-align:center;font-size:20pt;letter-spacing:.4em;margin:0 0 6mm}
+ .ph{display:flex;justify-content:space-between;gap:10mm;margin-bottom:6mm}.ph .to{font-size:14pt;font-weight:700;border-bottom:1px solid #000}
+}
+</style>
+</head>
+<body>
+<div id="test" hidden>試し用（本番ではありません）</div>
+<section id="login" hidden>
+  <h1 style="font-size:22px">臨時薬剤・在庫</h1>
+  <p class="sub">申請・タスク・日報と同じ ID・PW で入ります。</p>
+  <form id="lf" class="card">
+    <label class="f">ID<input id="lid" autocomplete="username" autocapitalize="off"></label><br>
+    <label class="f">PW<input id="lpw" type="password" autocomplete="current-password"></label>
+    <p class="err" id="lerr" role="alert"></p>
+    <button class="btn" style="width:100%">ログイン</button>
+  </form>
+</section>
+<div id="app" hidden>
+  <header><div class="wrap">
+    <div class="top"><h1>臨時薬剤・在庫</h1><span class="who" id="who"></span><button class="btn g s" id="out">ログアウト</button></div>
+    <nav id="nav" aria-label="画面"></nav>
+  </div></header>
+  <main class="wrap" id="main"></main>
+</div>
+<div id="toast" role="status" hidden></div>
+<dialog id="dlg"></dialog>
+<div id="print"></div>
+<script>
+'use strict';
+/* ===== 接続先。test/ の下に置かれているときだけ試し用 ===== */
+const IS_TEST = /\/test\//.test(location.pathname);
+const PROD = { url: 'https://lzkeaetpykhdrwwwspjy.supabase.co', anon: 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Imx6a2VhZXRweWtoZHJ3d3dzcGp5Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTQyNDM3MTgsImV4cCI6MjEwOTgxOTcxOH0.w_iThhR7s9ZF2R_Co3OIedwdQcsFGSb7WqX4TTTE0uM' };
+const TEST_REF = 'wotcffijcrgkqpyagble';
+let CONF = IS_TEST ? null : PROD;
+/** 試し用の公開キーは、となりの test/shinsei.html（申請の試し用）に入っているものを使う */
+async function site() {
+  if (CONF) return CONF;
+  for (const f of ['shinsei.html', 'tasks.html']) {
+    try {
+      const t = await (await fetch(f)).text();
+      for (const k of t.match(/eyJ[\w-]+\.eyJ[\w-]+\.[\w-]+/g) || []) {
+        const p = JSON.parse(atob(k.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')));
+        if (p.ref === TEST_REF && p.role === 'anon') return CONF = { url: 'https://' + TEST_REF + '.supabase.co', anon: k };
+      }
+    } catch (e) { /* 次のファイルへ */ }
+  }
+  throw new Error('試し用の接続先が見つかりません。test/ に shinsei.html があるか確かめてください');
+}
+/* ===== 小さな部品 ===== */
+const $ = id => document.getElementById(id);
+/** h('div.cls', {onclick, …}, 子…)。文字はいつも textContent で入れる */
+function h(tag, at, ...kids) {
+  const [t, ...cl] = tag.split('.'); const n = document.createElement(t); if (cl.length) n.className = cl.join(' ');
+  if (at && (at.nodeType || typeof at !== 'object' || Array.isArray(at))) { kids.unshift(at); at = null; }
+  for (const k in at || {}) { const v = at[k]; if (v == null || v === false) continue;
+    if (k.startsWith('on')) n[k] = v; else if (k in n && k !== 'list' && k !== 'form') n[k] = v; else n.setAttribute(k, v === true ? '' : v); }
+  for (const c of kids.flat(3)) if (c != null && c !== false && c !== '') n.append(c);
+  return n;
+}
+let tt; function toast(m, bad) { const t = $('toast'); t.textContent = m; t.className = bad ? 'bad' : ''; t.hidden = false; clearTimeout(tt); tt = setTimeout(() => t.hidden = true, bad ? 7000 : 3500); }
+const store = { get(k) { try { return sessionStorage.getItem(k); } catch (e) { return null; } }, set(k, v) { try { v == null ? sessionStorage.removeItem(k) : sessionStorage.setItem(k, v); } catch (e) {} } };
+const TK = IS_TEST ? 'yk_test_token' : 'yk_token';
+let TOKEN = store.get(TK) || '';
+async function rpc(fn, ...args) {
+  const c = await site(); let r;
+  try { r = await fetch(c.url + '/rest/v1/rpc/' + fn, { method: 'POST', headers: { 'Content-Type': 'application/json', apikey: c.anon, Authorization: 'Bearer ' + c.anon }, body: JSON.stringify({ a: args }) }); }
+  catch (e) { throw new Error('つながりませんでした。通信を確かめて、もう一度お試しください'); }
+  const j = await r.json().catch(() => null);
+  if (!r.ok) throw new Error('サーバーでエラーになりました（' + r.status + '）' + (r.status === 404 ? '：データベースに yakuzai.sql がまだ入っていないようです' : ''));
+  return j;
+}
+/** ログインの鍵つき。ok でなければ Error（needsConfirm だけは返す） */
+async function api(fn, ...args) {
+  const j = await rpc(fn, TOKEN, ...args);
+  if (j && j.ok) return j;
+  if (j && j.relogin) { showLogin(j.message); throw new Error(j.message); }
+  if (j && j.needsConfirm) return j;
+  throw new Error((j && j.message) || 'エラーになりました');
+}
+/** ボタンを押しているあいだ止めて、エラーは下に出す */
+function act(fn) { return async ev => { const b = ev.currentTarget; if (b.disabled) return; b.disabled = true; try { await fn(b); } catch (e) { toast(e.message, true); } finally { b.disabled = false; } }; }
+const today = () => new Date(Date.now() + 9 * 3600e3).toISOString().slice(0, 10);
+const addDay = (d, n) => { const x = new Date(d + 'T00:00:00Z'); x.setUTCDate(x.getUTCDate() + n); return x.toISOString().slice(0, 10); };
+const uid = () => Array.from(crypto.getRandomValues(new Uint8Array(12)), x => x.toString(16).padStart(2, '0')).join('');
+const fmtExp = e => e ? e.slice(0, 7).replace('-', '/') : '期限不明';
+const half = s => String(s == null ? '' : s).normalize('NFKC').trim();
+/** 期限の書き方のゆれ（2028.10、2027/9、2029/06/30）→ YYYY-MM-DD。日がなければ月末。読めなければ null、空は '' */
+function parseExp(s) {
+  s = half(s); if (!s) return '';
+  const m = s.match(/^(20\d\d)[.\/\-年 ]*(\d{1,2})(?:[.\/\-月 ]+(\d{1,2}))?[日月]?$/); if (!m) return null;
+  const y = +m[1], mo = +m[2]; if (mo < 1 || mo > 12) return null;
+  const last = new Date(Date.UTC(y, mo, 0)).getUTCDate(), d = m[3] ? +m[3] : last; if (d < 1 || d > last) return null;
+  return y + '-' + String(mo).padStart(2, '0') + '-' + String(d).padStart(2, '0');
+}
+/* ===== 状態 ===== */
+let S = null, V = 'find', ITEMS = [], BASE = store.get('yk_base') || '';
+const D = id => S.drugs.find(d => d.id === id);
+const isNar = d => /麻薬/.test(d.reg);
+/** 置き場所：ふつうの薬は最初の拠点（金城町）だけ。前田の患者さんの分もそこから出る。麻薬だけは拠点ごとに発注・在庫 */
+const HOME = () => S.config.bases[0].name, storesOf = d => isNar(d) ? S.config.bases.map(b => b.name) : [HOME()], at = (d, b) => isNar(d) ? b : HOME();
+const NAR = /ナルベイン|ナルサス|ナルラピド|モルヒネ|MSコンチン|フェンタニル|フェントス|デュロテップ|ワンデュロ|アブストラル|イーフェン|オキシコドン|オキシコンチン|オキノーム|オキファスト|アンペック|オプソ|メサペイン|タペンタ|ペチジン|ケタラール|ケタミン|麻薬/;
+const drugOf = L => D(L.drugId) || S.drugs.find(y => y.name === L.name && y.spec === L.spec), isNarL = L => { const d = drugOf(L); return d ? isNar(d) : NAR.test(L.name); };
+/** 届け先：麻薬だけの発注はその拠点、ほかは金城町 */
+const dest = x => x.lines.every(isNarL) ? x.base : HOME();
+const lotsOf = (d, b) => d.lots.filter(l => l.base === at(d, b));
+/** 在庫の数：null ＝ まだ数えていない */
+function stock(d, b) { const c = lotsOf(d, b).filter(l => l.qty != null); if (c.length) return c.reduce((a, l) => a + l.qty, 0); return d.counted.includes(at(d, b)) ? 0 : null; }
+/** 在庫限り＝仕入れはしないが、あるだけ使ってなくしたい薬。区分の名前で見分ける */
+const LAST = '在庫限り', isLast = d => !d.jobi && (d.cat || '').startsWith(LAST), kindOf = d => d.jobi ? '常備' : isLast(d) ? LAST : '臨時', NOTJOBI = /臨時|在庫限り|いいえ|×/;
+const need = (d, b) => { const q = stock(d, b), m = d.mins[at(d, b)]; return d.jobi && m != null && q != null && q < m; };
+/* ===== ログイン ===== */
+function showLogin(msg) { TOKEN = ''; store.set(TK, null); $('app').hidden = true; $('login').hidden = false; $('lerr').textContent = msg || ''; if ($('dlg').open) $('dlg').close(); $('lid').focus(); }
+$('lf').onsubmit = async ev => {
+  ev.preventDefault(); const b = ev.target.querySelector('button'); b.disabled = true; $('lerr').textContent = '';
+  try {
+    const r = await rpc('api_login', $('lid').value.trim(), $('lpw').value);
+    if (!r.ok) throw new Error(r.message);
+    if (r.me.mustChange) throw new Error('最初に、申請のページで PW を変えてから、もう一度ログインしてください');
+    TOKEN = r.token; store.set(TK, TOKEN); $('lpw').value = ''; await boot();
+  } catch (e) { $('lerr').textContent = e.message; } finally { b.disabled = false; }
+};
+$('out').onclick = async () => { const t = TOKEN; showLogin(); try { await rpc('api_logout', t); } catch (e) {} };
+const items = async () => (await api('api_rinji_list', 60)).items.map(x => ({ ...x, canOrder: x.status === '承認' && !x.order }));
+async function boot() {
+  S = await api('api_yk_load'); ITEMS = await items();
+  if (!S.config.bases.some(b => b.name === BASE)) BASE = S.config.bases[0].name;
+  $('login').hidden = true; $('app').hidden = false; $('who').textContent = S.me.name + ' さん'; go(V);
+}
+/* ===== 画面の切り替え ===== */
+const VIEWS = [['find', '在庫をさがす', () => true], ['ask', '臨時薬を申請', () => S.me.canAsk], ['list', '承認・発注', () => true], ['move', '出し入れ', () => S.me.staff],
+  ['count', '棚卸', () => S.me.staff], ['drugs', '薬剤の登録', () => S.me.staff], ['conf', '設定', () => S.me.admin]];
+const todo = () => ITEMS.filter(x => x.myTurn || (S.me.staff && x.canOrder)).length;
+function drawNav() { $('nav').replaceChildren(...VIEWS.filter(v => v[2]()).map(v => h('button', { type: 'button', 'aria-current': v[0] === V ? 'page' : null, onclick: () => go(v[0]) }, v[1], v[0] === 'list' && todo() ? h('span.n', String(todo())) : ''))); }
+function go(v, arg) { V = v; drawNav(); const m = $('main'); m.replaceChildren(); ({ find, ask, list, move, count, drugs, conf })[v](m, arg); scrollTo(0, 0); }
+function basePick(on) { return h('select', { 'aria-label': '拠点', onchange: e => { BASE = e.target.value; store.set('yk_base', BASE); on(); } }, S.config.bases.map((b, i) => h('option', { value: b.name, selected: b.name === BASE }, b.name + (i ? '（麻薬だけ）' : '')))); }
+/* ===== 薬のカード ===== */
+const HOW = { name: null, same: ['same', '同じ成分'], near: ['near', '組成が近い（同じではない）'] };
+function drugCard(d, how, extra) {
+  const st = storesOf(d), T = today(), q = stock(d, st[0]), low = st.filter(b => need(d, b)), num = (q, big) => q == null ? h('span.tag.wa', big ? '数は未入力' : '未入力') : [h('b', String(q)), ' ' + d.unit];
+  const lots = st.flatMap(b => lotsOf(d, b).map(l => [st.length > 1 ? b + '　' : '', l]));
+  return h('div.card.dr', { 'data-drug': d.id },
+    h('div', h('div', how && HOW[how] && h('span.tag.' + HOW[how][0], HOW[how][1]), isNar(d) && h('span.tag.nar', '麻薬'), d.reg && !isNar(d) && h('span.tag', d.reg), !d.jobi && h('span.tag' + (isLast(d) ? '.wa' : ''), kindOf(d)), low.map(b => h('span.tag.ng', (st.length > 1 ? b + '：' : '') + '定数 ' + d.mins[b] + ' を下回っています'))),
+      h('b.nm', d.name), ' ', d.spec, h('div.sub', [d.generic ? '成分：' + d.generic : '成分：未登録', d.form, d.maker].filter(Boolean).join('　'))),
+    st.length > 1 ? h('div.qty', st.map(b => h('div', h('small', { style: 'display:inline' }, b + '　'), num(stock(d, b))))) : h('div.qty' + (q === 0 ? '.z' : ''), num(q, 1)),
+    lots.length ? h('div.lots', lots.map(([w, l]) => h('span', w + (l.exp && l.exp < T ? '⚠ 期限切れ ' : l.exp && l.exp < addDay(T, 90) ? '⚠ もうすぐ ' : '') + (l.exp ? '期限 ' : '') + fmtExp(l.exp) + (l.lot ? '　' + l.lot : '') + (l.qty == null ? '' : '　' + l.qty + d.unit)))) : null, extra);
+}
+/* ===== 1 在庫をさがす ===== */
+let findT;
+function find(m) {
+  const q = h('input', { id: 'q', type: 'search', placeholder: '薬の名前・成分（例：カロナール、ソルデム3A）', 'aria-label': '薬をさがす' }), out = h('div', { 'aria-live': 'polite' });
+  const fl = h('select', { 'aria-label': 'しぼりこみ', onchange: () => run() }, [['', '全部'], ['need', '定数を下回っている'], ['exp', '期限が90日以内・期限切れ'], ['un', '数が未入力'], ['last', '在庫限り（仕入れなし・使い切る薬）']].map(x => h('option', { value: x[0] }, x[1])));
+  let seq = 0;
+  const run = async () => {
+    const me = ++seq, s = q.value.trim(); fl.hidden = !!s;
+    if (half(s).length < 2) {
+      const lim = addDay(today(), 90), f = fl.value;
+      const ds = S.drugs.filter(d => !f || (f === 'need' && storesOf(d).some(b => need(d, b))) || (f === 'un' && storesOf(d).some(b => stock(d, b) == null)) || (f === 'last' && isLast(d)) || (f === 'exp' && storesOf(d).some(b => lotsOf(d, b).some(l => l.exp && l.exp <= lim))));
+      out.replaceChildren(h('p.sub', ds.length + ' 品'), ...groupBy(ds, d => d.cat || 'その他').flatMap(([c, x]) => [h('h2', c), ...x.map(d => drugCard(d))]));
+      if (!S.drugs.length) out.replaceChildren(h('div.note', S.me.staff ? 'まだ薬剤が入っていません。「薬剤の登録」から CSV を取り込んでください。' : 'まだ薬剤が登録されていません。'));
+      return;
+    }
+    try {
+      const r = await api('api_yk_search', s); if (me !== seq) return;
+      const hit = r.hits.map(x => [D(x.id), x.how]).filter(x => x[0]), rank = { name: 0, same: 1, near: 2 };
+      hit.sort((a, b) => rank[a[1]] - rank[b[1]] || (stock(b[0], HOME()) || 0) - (stock(a[0], HOME()) || 0));
+      const nm = hit.filter(x => x[1] === 'name'), al = hit.filter(x => x[1] !== 'name'), kids = [];
+      if (!hit.length) kids.push(h('div.note.wa', '「' + s + '」と、同じ成分の薬は、うちの一覧にありません。', r.names.length ? '' : S.list ? '名前を短くして試してください。' : '（薬価の一覧をまだ取り込んでいないため、対応表にない薬は成分が分かりません）'));
+      if (nm.length) kids.push(h('h2', '名前が合う薬'), ...nm.map(x => drugCard(...x)));
+      if (al.length) {
+        kids.push(h('h2', nm.length ? '成分が同じ・近い薬' : '「' + s + '」という名前の薬はありませんが、成分が同じ・近い薬があります'), h('div.note.wa', '剤形・規格・濃度が違うことがあります。代わりに使えるかは、医師・薬剤師が決めてください。'));
+        for (const x of al) kids.push(drugCard(...x, groupMark(x[0], run)));
+      }
+      const ns = r.names.filter(x => x.src === 'list');
+      if (ns.length) kids.push(h('details', h('summary.sub', '薬価の一覧で合う名前（' + ns.length + (ns.length >= 30 ? '件以上' : '件') + '）'), h('div.tw', h('table', h('tr', ['品名', '成分', '規格', 'メーカー'].map(t => h('th', t))), ns.map(x => h('tr', [x.name, x.generic, x.spec, x.maker].map(t => h('td', t))))))));
+      out.replaceChildren(...kids);
+    } catch (e) { if (me === seq) out.replaceChildren(h('p.err', e.message)); }
+  };
+  q.oninput = () => { clearTimeout(findT); findT = setTimeout(run, 250); };
+  m.append(q, h('p.sub', { style: 'margin:6px 0 0' }, '在庫は ' + HOME() + ' にあります（どの拠点の患者さんの分もここから出ます）。麻薬だけは拠点ごとに分けて出ます。'), h('div.bar', fl, h('button.btn.g.s', { type: 'button', onclick: act(async () => { await reload(); run(); }) }, '最新にする')), out); run(); q.focus({ preventScroll: true });
+}
+function groupBy(a, f) { const m = new Map(); a.forEach(x => { const k = f(x); m.has(k) ? m.get(k).push(x) : m.set(k, [x]); }); return [...m]; }
+function groupMark(d, after) {
+  if (!d.gkey) return null;
+  return h('div.sub', { style: 'grid-column:1/-1' }, d.groupOk ? '成分のまとまり：' + d.groupOk + ' 先生が確認済み' : '成分のまとまり：下書き（医師の確認前）　', !d.groupOk && S.me.canGroup && h('button.btn.g.s', { type: 'button', onclick: act(async () => { S.drugs = (await api('api_yk_group_ok', d.gkey)).drugs; toast('確認済みにしました'); after(); }) }, 'このまとまりでよい'));
+}
+async function reload() { S = await api('api_yk_load'); ITEMS = await items(); drawNav(); }
+/* ===== 薬を選ぶ欄（候補つき） ===== */
+function picker(val, { own, onText, onPick }) {
+  const box = h('div.pick'), sg = h('div.sg', { hidden: true }), inp = h('input', { value: val || '', placeholder: own ? '薬の名前・別の名前' : '例：エルネオパNF2号輸液', autocomplete: 'off', 'aria-label': '薬品名' }); let t, seq = 0;
+  const close = () => { sg.hidden = true; };
+  inp.oninput = () => {
+    if (onText) onText(inp.value); clearTimeout(t); const me = ++seq;
+    if (half(inp.value).length < 2) return close();
+    t = setTimeout(async () => {
+      try {
+        const r = await api('api_yk_search', inp.value); if (me !== seq) return;
+        const bs = r.hits.slice(0, 15).map(x => [D(x.id), x.how]).filter(x => x[0] && (own || x[1] === 'name')).map(([d, how]) => h('button', { type: 'button', onclick: () => { ++seq; inp.value = d.name; close(); onPick(d); } }, d.name + ' ' + d.spec, h('br'), h('small', (how !== 'name' ? HOW[how][1] + '　' : '') + '在庫 ' + (stock(d, BASE) == null ? '未入力' : stock(d, BASE) + d.unit))));
+        if (!own) r.names.filter(x => x.src === 'list').slice(0, 15).forEach(x => bs.push(h('button', { type: 'button', onclick: () => { ++seq; inp.value = x.name; close(); onPick({ name: x.name, spec: x.spec }); } }, x.name + ' ' + x.spec, h('br'), h('small', x.generic + '　' + x.maker))));
+        sg.replaceChildren(...bs); sg.hidden = !bs.length;
+      } catch (e) { close(); }
+    }, 250);
+  };
+  inp.onkeydown = e => { if (e.key === 'Escape') close(); }; box.addEventListener('focusout', e => { if (!box.contains(e.relatedTarget)) setTimeout(close, 150); });
+  box.append(inp, sg); box.input = inp; return box;
+}
+/* ===== 2 臨時薬を申請 ===== */
+const newLine = () => ({ name: '', spec: '', qty: '1', unit: '箱', price: '', patientId: '', reason: '', drugId: '' });
+let A = null;
+function ask(m) {
+  A = A || { base: BASE, party: '', requester: '', note: '', urgent: false, urgentWhy: '', lines: [newLine()] };
+  const lines = h('div'), route = h('p.sub'), why = h('label.f', '急ぎの理由（必須）', h('input', { value: A.urgentWhy, maxLength: 200, oninput: e => A.urgentWhy = e.target.value }));
+  const drawRoute = () => {
+    const d = S.doctors[A.base];
+    route.textContent = '承認の順番：' + (A.urgent ? '理事長に直通（急ぎ）' : d && d.id === S.me.id ? '理事長（' + A.base + ' の先生はあなたなので、先生の段は通りません）' : d ? d.name + '（' + A.base + '）→ 理事長' : A.base + ' の承認をする先生が決まっていないので、急ぎでなければ申請できません。理事に「設定」で決めてもらってください'); route.className = A.urgent || d ? 'sub' : 'note wa'; why.hidden = !A.urgent;
+  };
+  const draw = () => lines.replaceChildren(...A.lines.map((L, i) => {
+    const rel = h('div'); let t, seq = 0; const f = (k, lab, at) => h('label.f', lab, h('input', { value: L[k], oninput: e => { L[k] = e.target.value; }, ...at }));
+    const look = () => { clearTimeout(t); const me = ++seq; t = setTimeout(async () => {
+      L.rel = 0; if (half(L.name).length < 2) return rel.replaceChildren();
+      try { const r = await api('api_yk_related', [L.name]); if (me !== seq) return; const ds = r.related[0].map(x => [D(x.id), x.how]).filter(x => x[0]); const have = ds.filter(x => stock(x[0], A.base) > 0 || storesOf(x[0]).some(b => stock(x[0], b) > 0)); L.rel = have.length;
+        rel.replaceChildren(relBox(ds, A.base)); } catch (e) { rel.replaceChildren(); } }, 300); };
+    const p = picker(L.name, { onText: v => { L.name = v; L.drugId = ''; look(); }, onPick: d => { L.name = d.name; L.spec = d.spec; L.drugId = d.id || ''; const w = d.party || (drugOf(L) || {}).party; if (S.me.staff && !A.party && S.config.parties.some(p => p.name === w)) { A.party = w; const e = $('party'); if (e) e.value = w; } draw(); } });
+    look();
+    return h('div.line', h('label.f', (i + 1) + '. 薬品名', p), rel, h('div.row', { style: 'margin-top:8px' }, f('spec', '規格', { placeholder: '例：1000mL', maxLength: 100 }), f('qty', '数', { inputMode: 'numeric' }), f('unit', '単位', { maxLength: 10 }), f('price', '単価（わかれば）', { inputMode: 'numeric' })),
+      h('div.row', f('patientId', '患者ID（名前は書かない）', { maxLength: 20 }), f('reason', '使う理由', { maxLength: 200, placeholder: '在庫の薬ではいけない理由も' })),
+      A.lines.length > 1 && h('button.btn.g.s', { type: 'button', onclick: () => { A.lines.splice(i, 1); draw(); } }, 'この行を消す'));
+  }));
+  const err = h('p.err', { role: 'alert' });
+  const send = act(async () => {
+    err.textContent = ''; const ls = A.lines.filter(L => L.name.trim()); const bad = x => { err.textContent = x; };
+    if (S.me.staff && !A.party) return bad('発注先を選んでください'); if (!ls.length) return bad('薬剤を1行以上入れてください');
+    if (A.urgent && !A.urgentWhy.trim()) return bad('急ぎの理由を入れてください');
+    if (A.base !== HOME() && ls.some(isNarL) && !ls.every(isNarL)) return bad('麻薬は ' + A.base + ' に、ほかの薬は ' + HOME() + ' に届くので、麻薬だけ別の申請に分けてください');
+    const nr = ls.find(L => L.rel && !L.reason.trim()); if (nr) return bad('「' + nr.name + '」は、同じ・近い成分の薬が在庫にあります。それではいけない理由を「使う理由」に入れてください');
+    const go1 = async force => {
+      const r = await api('api_rinji_request', { app: 'yakuzai', checkDup: !force, base: A.base, party: A.party, requester: A.requester, note: A.note, urgent: A.urgent, urgentWhy: A.urgentWhy, lines: ls.map(({ rel, ...x }) => x) });
+      if (r.needsConfirm) return dialog('同じ薬が3日以内に申請されています', [h('ul', r.dups.map(x => h('li', x.name + ' ' + x.qty + (x.unit || '') + '　' + x.at + '　' + x.by + '（' + x.status + '）')))], 'それでも申請する', () => go1(true));
+      A = null; await reload(); toast('申請しました（' + r.no + '）。承認されると' + (S.me.staff ? '「承認・発注」に出ます' : '、事務が発注します')); go('list');
+    };
+    try { await go1(false); } catch (e) { bad(e.message); }
+  });
+  m.append(h('p.note', '定数で置いている薬は、ここから申請しなくて大丈夫です。ここは、それ以外の「臨時の薬」を頼む画面です。' + (S.me.staff ? '医師が自分で申請することもできます。紙でもらったときは、書いてあるとおりに入れてください。' : '発注先は、承認のあとで事務が選びます。')),
+    h('div.bar', h('button.btn.g.s', { type: 'button', onclick: askPaper }, '承認依頼の紙を印刷')),
+    h('div.card', h('div.row', h('label.f', '患者さんの拠点', h('select', { onchange: e => { A.base = e.target.value; drawRoute(); draw(); } }, S.config.bases.map(b => h('option', { selected: b.name === A.base }, b.name)))),
+      S.me.staff && h('label.f', '発注先（卸）', h('select', { id: 'party', onchange: e => A.party = e.target.value }, h('option', { value: '' }, '選んでください'), S.config.parties.map(p => h('option', { value: p.name, selected: p.name === A.party }, p.name)))),
+      S.me.staff && h('label.f', '依頼した人（医師など）', h('input', { value: A.requester, maxLength: 40, oninput: e => A.requester = e.target.value }))),
+      h('p', h('label', h('input', { type: 'checkbox', checked: A.urgent, onchange: e => { A.urgent = e.target.checked; drawRoute(); } }), ' 急ぎ（理事長に直通）')), why, route),
+    h('div.card', lines, h('button.btn.g.s', { type: 'button', onclick: () => { if (A.lines.length < 30) { A.lines.push(newLine()); draw(); } } }, '＋ 薬剤を足す')),
+    h('div.card', h('label.f', '備考', h('textarea', { rows: 2, maxLength: 500, oninput: e => A.note = e.target.value }, A.note)), err, h('button.btn', { type: 'button', onclick: send }, '申請する')));
+  drawRoute(); draw();
+}
+/** 紙で頼む人のための用紙。承認はシステムでするので、事務が「臨時薬を申請」に入れる */
+function askPaper() {
+  const box = t => h('span', { style: 'margin-right:8mm' }, '□ ' + t), line = (t, w) => h('td', { style: 'height:11mm;width:' + w }, t || '');
+  doPrint(h('h1', { style: 'letter-spacing:.1em' }, '臨時薬の承認依頼'), h('div.ph', h('div', '依頼する医師　　　　　　　　　　　　'), h('div', '　　　　年　　　月　　　日')),
+    h('p', '患者さんの拠点：', S.config.bases.map(b => box(b.name)), '　', box('急ぎ（理事長に直通）')), h('p', '急ぎの理由：'),
+    h('table', h('tr', ['薬品名', '規格', '数', '患者ID', '使う理由（在庫の薬ではいけない理由も）'].map(t => h('th', t))), Array.from({ length: 8 }, () => h('tr', line('', '28%'), line('', '14%'), line('', '9%'), line('', '13%'), line('', '36%')))),
+    h('p', { style: 'margin-top:5mm' }, '患者さんの名前は書かないでください（IDだけ）。先に在庫を確かめて、今ある薬でできないか考えてください。'), h('p', '書いたら診療事務へ。事務がシステムに入れ、拠点の先生 → 理事長 が承認してから発注します。この紙だけでは発注できません。'),
+    h('p', { style: 'margin-top:8mm' }, '【事務】 入力した人　　　　　　　　　　　申請番号　　　　　　　　　　　'));
+}
+function relBox(ds, base) {
+  const have = ds.map(([d, how]) => [d, how, storesOf(d).map(b => [b, stock(d, b)]).filter(x => x[1] > 0)]).filter(x => x[2].length), un = ds.filter(x => stock(x[0], base) == null);
+  if (!have.length && !un.length) return document.createDocumentFragment();
+  return h('div.rel', have.length ? h('b', '在庫にある、同じ・近い成分の薬') : '数が未入力の薬：' + un.map(x => x[0].name + ' ' + x[0].spec).join('、'),
+    have.map(([d, how, q]) => h('div', HOW[how] && h('span.tag.' + HOW[how][0], HOW[how][1]), d.name + ' ' + d.spec + '　', q.map(x => x[0] + ' ' + x[1] + d.unit).join(' / '), lotsOf(d, base)[0] && lotsOf(d, base)[0].exp ? '　いちばん近い期限 ' + fmtExp(lotsOf(d, base)[0].exp) : '')));
+}
+function dialog(title, body, yes, on, cls) {
+  const d = $('dlg'); const er = h('p.err', { role: 'alert' });
+  d.replaceChildren(h('h2', title), ...body, er, h('div.bar', yes && h('button.btn' + (cls || ''), { type: 'button', onclick: async e => { const b = e.currentTarget; b.disabled = true; er.textContent = ''; try { d.close(); if (await on() === false) d.showModal(); } catch (x) { er.textContent = x.message; if (TOKEN) d.showModal(); } b.disabled = false; } }, yes), h('button.btn.g', { type: 'button', onclick: () => d.close() }, yes ? 'やめる' : '閉じる')));
+  if (!d.open) d.showModal(); return d;
+}
+/* ===== 3 承認・発注 ===== */
+const stLabel = x => x.order ? (x.order.receivedAt ? '届いた' : '発注済み') : x.status === '承認' ? '承認済み・未発注' : x.status;
+function list(m) {
+  const now = ITEMS.filter(x => x.myTurn), can = S.me.staff ? ITEMS.filter(x => x.canOrder) : [], rest = ITEMS.filter(x => !now.includes(x) && !can.includes(x));
+  now.sort((a, b) => (b.urgent - a.urgent) || (a.no < b.no ? -1 : 1));
+  m.append(h('div.bar', h('button.btn.g.s', { type: 'button', onclick: act(async () => { await reload(); go('list'); }) }, '最新にする'), S.me.staff && h('button.btn.g.s', { type: 'button', onclick: act(exportOrders) }, '発注の一覧を CSV に出す（請求書との突き合わせ用）')));
+  if (now.length) m.append(h('h2', 'あなたの承認を待っています'), ...now.map(x => reqCard(x, true)));
+  if (can.length) m.append(h('h2', '承認されました。発注書を出してください'), ...can.map(x => reqCard(x)));
+  m.append(h('h2', now.length || can.length ? 'そのほかの申請（60日）' : '申請の一覧（60日）'), ...(rest.length ? rest.map(x => reqCard(x)) : [h('p.sub', 'ありません。')]));
+}
+function reqCard(x, judge) {
+  const S1 = stLabel(x), cls = { '承認待ち': 'wa', '承認済み・未発注': 'ok', '発注済み': 'ac', '届いた': 'ac', '差し戻し': 'ng', '却下': 'ng' }[S1] || '';
+  const rel = x.lines.map(() => h('div')), c = h('div.card', { 'data-no': x.no });
+  if (judge) api('api_yk_related', x.lines.map(L => L.name)).then(r => r.related.forEach((a, i) => rel[i] && rel[i].append(relBox(a.map(y => [D(y.id), y.how]).filter(y => y[0]), x.base)))).catch(() => {});
+  const sum = x.lines.reduce((a, L) => a + (L.price || 0) * L.qty, 0);
+  const put = (...k) => c.append(...k.flat().filter(Boolean));
+  put(h('div', x.urgent && h('span.tag.ng', '至急'), h('span.tag' + (cls ? '.' + cls : ''), S1), h('b', x.no), '　', h('span.sub', x.at + '　申請 ' + x.uname + (x.requester ? '（依頼 ' + x.requester + '）' : '') + '　' + x.base + ' → ' + (x.party || '発注先は事務が選びます') + (dest(x) !== x.base ? '　届け先 ' + dest(x) : ''))),
+    h('div', { style: 'margin:8px 0' }, x.lines.map((L, i) => h('div.line', h('b', L.name + ' ' + L.spec), '　' + L.qty + (L.unit || ''), L.price ? h('span.sub', '　' + (L.price * L.qty).toLocaleString() + '円') : '', h('div.sub', [L.patientId && '患者ID ' + L.patientId, L.reason && '理由：' + L.reason].filter(Boolean).join('　')), rel[i]))),
+    sum ? h('p', '合計 ' + sum.toLocaleString() + '円' + (x.lines.some(L => !L.price) ? '（単価のない薬を除く）' : '')) : null, x.note ? h('p', { style: 'white-space:pre-wrap' }, x.note) : null,
+    h('div.steps', x.steps.map((s, i) => [i ? '→' : '', h('span.tag' + (s.act === '承認' ? '.ok' : s.current ? '.wa' : s.act && s.act !== '省略' ? '.ng' : ''), s.label + '：' + (s.act ? s.act + (s.act === '省略' ? '（' + s.reason + '）' : ' ' + s.name + (s.dairi ? '（代理）' : '') + ' ' + s.at.slice(5)) : s.current ? '待っています' : 'まだ'))])),
+    x.steps.filter(s => s.comment).map(s => h('p.sub', s.label + '：' + s.comment)));
+  if (x.order) c.append(h('p.sub', '発注書 ' + x.order.docNo + '　' + x.order.by + ' ' + x.order.at + (x.order.receivedAt ? '　入荷 ' + x.order.receivedName + ' ' + x.order.receivedAt : '')));
+  const bar = h('div.bar');
+  if (!judge && x.canAct) bar.append(h('details', h('summary.sub', '代わりに判定する（今は ' + ((x.steps.find(s => s.current) || {}).label || '') + ' の番です）'), h('div.bar', h('button.btn.g.s', { type: 'button', onclick: () => decide(x, 'approved') }, '代わりに承認する'), h('button.btn.g.s', { type: 'button', onclick: () => decide(x, 'returned') }, '差し戻す'), h('button.btn.r.s', { type: 'button', onclick: () => decide(x, 'rejected') }, '却下する'))));
+  if (judge) bar.append(h('button.btn', { type: 'button', onclick: () => decide(x, 'approved') }, '承認する'), h('button.btn.g', { type: 'button', onclick: () => decide(x, 'returned') }, '差し戻す'), h('button.btn.r', { type: 'button', onclick: () => decide(x, 'rejected') }, '却下する'));
+  if (S.me.staff && x.canOrder) bar.append(h('button.btn', { type: 'button', onclick: () => { const { ws, best } = usual(x), ps = h('select', h('option', { value: '' }, '選んでください'), S.config.parties.map(p => h('option', { value: p.name, selected: p.name === best }, p.name))); dialog('発注書を出しますか', [...(x.party ? [] : [h('label.f', '発注先（卸）', ps), h('p.sub', { style: 'white-space:pre-line' }, ws.map(w => w[0] + '：' + (w[1] ? '前は ' + w[1] : '前の発注先は分かりません')).join('\n')), new Set(ws.map(w => w[1]).filter(Boolean)).size > 1 && h('p.note.wa', '薬によって、前の発注先が違います。1枚の発注書は1つの卸あてです。どちらに頼むか確かめてください。'), ws.some(w => w[1] && !S.config.parties.some(p => p.name === w[1])) && h('p.note.wa', '前の発注先が、まだ登録されていません。「設定」で発注先を足すと選べます。')].filter(Boolean)), h('p', (x.party ? x.party + ' あて。' : '') + '「発注済み」になり、あなたの名前が残ります。印刷の画面が開くので、FAX してください。'), h('p', '届け先：' + dest(x)), x.lines.some(isNarL) ? h('p.note.wa', '麻薬が入っています。譲渡証・譲受証などの手続きは、このシステムとは別に要ります。' + (dest(x) !== HOME() && !((S.config.bases.find(b => b.name === dest(x)) || {}).from || {}).name ? '発注書の差出人が ' + HOME() + ' のままです。' + dest(x) + ' の名前で出すなら、先に「設定」で差出人を入れてください。' : '')) : ''], '発注書を出す', async () => { if (!x.party && !ps.value) throw new Error('発注先を選んでください'); const r = await api('api_rinji_ordered', x.no, '', ps.value); await reload(); go('list'); printOrder(r.item); }); } }, '発注書を出す'));
+  if (S.me.staff && x.order) { bar.append(h('button.btn.g.s', { type: 'button', onclick: () => printOrder(x) }, '発注書をもう一度')); if (!x.order.receivedAt) bar.append(h('button.btn.g.s', { type: 'button', onclick: () => go('move', { req: x }) }, '届いた（入荷を入れる）')); }
+  if (x.canWithdraw) bar.append(h('button.btn.r.s', { type: 'button', onclick: () => { const t = h('input', { maxLength: 200 }); dialog('申請を取り下げますか', [h('label.f', '理由', t)], '取り下げる', async () => { await api('api_shinsei_withdraw', x.no, t.value); await reload(); go('list'); toast('取り下げました'); }, '.r'); } }, '取り下げる'));
+  if (bar.childNodes.length) c.append(bar); return c;
+}
+/** 申請の薬ごとの、前の発注先。best＝いちばん多いもの */
+function usual(x) { const ws = x.lines.map(L => [L.name + ' ' + L.spec, (drugOf(L) || {}).party || '']), n = {}; ws.forEach(w => { if (w[1]) n[w[1]] = (n[w[1]] || 0) + 1; }); return { ws, best: Object.keys(n).sort((a, b) => n[b] - n[a])[0] || '' }; }
+function decide(x, k) {
+  const w = { approved: '承認する', returned: '差し戻す', rejected: '却下する' }[k], t = h('textarea', { rows: 3, maxLength: 1000 });
+  dialog(w.replace('する', '').replace('差し戻す', '差し戻し') + '：' + x.no, [h('ul', x.lines.map(L => h('li', L.name + ' ' + L.spec + '　' + L.qty + (L.unit || '')))), h('label.f', k === 'approved' ? 'コメント（なくてもよい）' : '理由（必須）', t)], w, async () => {
+    const r = await api('api_shinsei_decide', x.no, k, t.value); await reload(); go('list'); toast(r.status === '承認' ? '承認しました。事務が発注書を出せます' : r.status === '承認待ち' ? '承認しました。次の人に知らせました' : r.status + 'にしました');
+  }, k === 'approved' ? '' : '.r');
+}
+/** 発注書（患者ID・理由・備考は載せない） */
+function printOrder(x) {
+  const bs = S.config.bases, b = bs.find(y => y.name === x.base) || {}, f = b.from && b.from.name ? b.from : bs[0].from, p = S.config.parties.find(y => y.name === x.party) || { name: x.party }, all = x.lines.every(L => L.price != null && L.price !== ''), any = x.lines.some(L => L.price != null && L.price !== '');
+  doPrint(h('h1', '発注書'), h('div.ph', h('div', h('div.to', p.name + ' 御中'), h('div', 'TEL ' + (p.tel || '—') + '　FAX ' + (p.fax || '—'))),
+    h('div', h('div', (x.order.at || '').slice(0, 10)), h('div', '発注書番号 ' + x.order.docNo), h('b', f.name), h('div', f.dept), h('div', f.address), h('div', 'TEL ' + (f.tel || '—') + '　FAX ' + (f.fax || '—')), h('div', '担当 ' + x.order.by), h('div', '納品先 ' + dest(x)))),
+    h('p', '下記のとおり発注いたします。'), h('table', h('tr', ['', '薬品名', '規格', '数量', ...(any ? ['単価', '金額'] : [])].map(t => h('th', t))), x.lines.map((L, i) => h('tr', h('td', String(i + 1)), h('td', L.name), h('td', L.spec), h('td.r', L.qty + ' ' + (L.unit || '')), any && [h('td.r', L.price != null ? Number(L.price).toLocaleString() : ''), h('td.r', L.price != null ? (L.price * L.qty).toLocaleString() : '')]))),
+    all ? h('p', { style: 'text-align:right;font-size:13pt' }, '合計 ' + x.lines.reduce((a, L) => a + L.price * L.qty, 0).toLocaleString() + ' 円') : null);
+}
+function doPrint(...k) { $('print').replaceChildren(...k.filter(Boolean)); setTimeout(() => window.print(), 50); }
+/* ===== 4 出し入れ ===== */
+let M = null;
+function move(m, arg) {
+  if (arg && arg.req) { const x = arg.req; BASE = dest(x);
+    M = { kind: '入荷', day: today(), batch: uid(), req: x.no, lines: x.lines.map(L => { const d = D(L.drugId) || S.drugs.find(y => y.name === L.name && y.spec === L.spec), box = d && /箱|ケース/.test(L.unit || ''); return { d, hint: L.name + ' ' + L.spec + '　発注 ' + L.qty + (L.unit || ''), src: L, qty: d ? (box ? (d.packQty ? L.qty * d.packQty : '') : L.qty) : '', lot: '', exp: '', who: '', note: '' }; }) }; }
+  const blank = () => ({ d: null, qty: '', lot: '', exp: '', who: '', note: '' });
+  M = M || { kind: '持ち出し', day: addDay(today(), -1), batch: uid(), lines: [blank(), blank(), blank()] };
+  const body = h('div'), rec = h('div'), err = h('p.err', { role: 'alert' });
+  const draw = () => {
+    const inn = M.kind === '入荷' || M.kind === '戻し';
+    body.replaceChildren(...M.lines.map((L, i) => {
+      const u = h('span.sub'); const info = () => { u.textContent = L.d ? L.d.spec + '　今の在庫 ' + (stock(L.d, BASE) == null ? '未入力' : stock(L.d, BASE) + L.d.unit) + (M.kind === '入荷' && L.d.packQty ? '　1箱 ' + L.d.packQty + L.d.unit : '') : L.hint ? '発注の内容：' + L.hint : ''; }; info();
+      const f = (k, lab, at) => h('label.f', lab, h('input', { value: L[k], oninput: e => { L[k] = e.target.value; }, ...at }));
+      return h('div.line', h('div.row', { style: 'grid-template-columns:minmax(200px,3fr) minmax(80px,1fr)' }, h('label.f', (i + 1) + '. 薬剤', picker(L.d ? L.d.name : '', { own: true, onText: () => { L.d = null; info(); }, onPick: d => { L.d = d; draw(); } }), u), f('qty', '数' + (L.d ? '（' + L.d.unit + '）' : ''), { inputMode: 'numeric' })),
+        h('div.row', inn ? [f('lot', '製造番号', { maxLength: 40 }), f('exp', '使用期限（例 2028.10）', {})] : [M.kind === '持ち出し' ? f('who', '持ち出した人', { maxLength: 40 }) : '', f('note', 'メモ', { maxLength: 200 })]),
+        L.src && !L.d && h('button.btn.g.s', { type: 'button', onclick: () => drugForm({ name: L.src.name, spec: L.src.spec, jobi: false, unit: /箱|ケース/.test(L.src.unit || '') ? '' : L.src.unit }, id => { L.d = D(id); draw(); }) }, '一覧にない薬なので登録する'),
+        M.lines.length > 1 && h('button.btn.g.s', { type: 'button', onclick: () => { M.lines.splice(i, 1); draw(); } }, 'この行を消す'));
+    }));
+  };
+  const save = act(async () => {
+    err.textContent = ''; const ls = M.lines.filter(L => L.d || String(L.qty).trim() || L.hint); if (!ls.length) { err.textContent = '薬剤を1行以上入れてください'; return; }
+    const far = ls.find(L => L.d && at(L.d, BASE) !== BASE); if (far) { err.textContent = far.d.name + ' は ' + HOME() + ' の在庫です。' + BASE + ' の患者さんの分も、拠点を「' + HOME() + '」にして入れてください（' + BASE + ' に置くのは麻薬だけ）'; return; }
+    const out = []; for (const L of ls) { if (!L.d) { err.textContent = (L.hint ? '「' + L.hint + '」の' : '') + '薬剤を候補から選んでください'; return; } const e = parseExp(L.exp); if (e === null) { err.textContent = L.d.name + '：使用期限は 2028.10 のように入れてください'; return; }
+      if (M.kind === '入荷' && !e) { err.textContent = L.d.name + '：使用期限を入れてください（箱に書いてあります）'; return; } out.push({ drugId: L.d.id, qty: half(L.qty), lot: half(L.lot), exp: e, who: L.who, note: L.note }); }
+    try { const r = await api('api_yk_move', { base: BASE, kind: M.kind, day: M.day, batch: M.batch, reqNo: M.req || '', lines: out }); S.drugs = r.drugs; const k = M.kind; if (M.req) await reload(); M = { kind: k, day: M.day, batch: uid(), lines: [blank(), blank(), blank()] }; toast(k + 'を ' + out.length + ' 品入れました'); go('move'); } catch (e) { err.textContent = e.message; }
+  });
+  const kindB = h('select', { 'aria-label': '種類', onchange: e => { M.kind = e.target.value; M.req = ''; M.lines.forEach(L => delete L.hint); M.day = M.kind === '持ち出し' ? addDay(today(), -1) : today(); go('move'); } }, ['持ち出し', '入荷', '戻し', '廃棄'].map(k => h('option', { selected: k === M.kind }, k)));
+  m.append(h('p.note', M.kind === '持ち出し' ? '毎朝、きのうの持ち出しの紙を見て入れます。期限の近いものから自動で減ります。' : M.req ? '発注 ' + M.req + ' の入荷です。箱を見て、数・製造番号・期限を入れてください。' : M.kind === '廃棄' ? '捨てた分を入れます。期限の近いものから減ります。' : M.kind + 'した分を入れます。'),
+    h('div.bar', kindB, '拠点', basePick(() => go('move')), h('input', { type: 'date', value: M.day, max: today(), 'aria-label': '日付', onchange: e => M.day = e.target.value }), h('button.btn.g.s', { type: 'button', onclick: paperForm }, '持ち出しの紙を印刷')),
+    h('div.card', body, h('button.btn.g.s', { type: 'button', onclick: () => { M.lines.push(blank()); draw(); } }, '＋ 行を足す'), err, h('div.bar', h('button.btn', { type: 'button', onclick: save }, M.kind + 'を入れる'))), h('h2', '最近の記録（14日）'), rec);
+  draw(); drawRec();
+  async function drawRec() {
+    try { const r = await api('api_yk_moves', BASE, 14); if (!r.moves.length) return rec.replaceChildren(h('p.sub', 'ありません。'));
+      rec.replaceChildren(h('div.tw', h('table', h('tr', ['日', '種類', '薬剤', '数', '残り', '人', ''].map((t, i) => h(i === 3 || i === 4 ? 'th.r' : 'th', t))), r.moves.map(x => h('tr' + (x.canceled ? '.x' : ''), h('td', x.day.slice(5).replace('-', '/')), h('td', x.kind), h('td', x.name + ' ' + x.spec, h('div.sub', [x.lot, x.note].filter(Boolean).join('　'))), h('td.r', (x.delta > 0 ? '＋' : '') + x.delta), h('td.r', String(x.after)), h('td', x.who || x.by, x.who ? h('div.sub', '入力 ' + x.by) : ''), h('td', x.canceled ? '取り消し' : x.canCancel && h('button.btn.g.s', { type: 'button', onclick: () => dialog('この記録を取り消しますか', [h('p', x.day + '　' + x.kind + '　' + x.name + ' ' + x.spec + '　' + x.delta + x.unit)], '取り消す', async () => { await api('api_yk_cancel', x.id); await reload(); drawRec(); toast('取り消しました'); }, '.r') }, '取り消し')))))));
+    } catch (e) { rec.replaceChildren(h('p.err', e.message)); }
+  }
+}
+function paperForm() { doPrint(h('h1', { style: 'letter-spacing:.1em' }, '薬剤 持ち出し記録'), h('div.ph', h('div', '拠点　' + BASE), h('div', '　　　　年　　　月　　　日')), h('p', '持っていく前に、1行に1つ書いてください。翌朝、診療事務が入力します。（患者さんの名前は書かない）'), h('table', h('tr', ['薬品名', '規格', '数', '持ち出した人', '入力済'].map((t, i) => h('th', { style: 'width:' + [40, 20, 10, 20, 10][i] + '%' }, t))), Array.from({ length: 22 }, () => h('tr', { style: 'height:9.5mm' }, Array.from({ length: 5 }, () => h('td')))))); }
+/* ===== 5 棚卸 ===== */
+function count(m) {
+  const ch = new Map(), err = h('p.err', { role: 'alert' }), rows = [], add = [], btn = h('button.btn', { type: 'button' }, '棚卸を入れる');
+  const upd = () => { btn.textContent = '棚卸を入れる（' + ch.size + ' 行）'; }; upd();
+  S.drugs.filter(d => storesOf(d).includes(BASE)).forEach(d => { const ls = lotsOf(d, BASE); const mk = l => {
+      const inp = h('input', { inputMode: 'numeric', 'aria-label': d.name + ' ' + d.spec + ' ' + (l.lot || '') + ' の数', placeholder: l.qty == null ? '—' : String(l.qty), oninput: e => { const v = half(e.target.value); v ? ch.set(l, { ...(l.id ? { lotId: l.id, was: l.qty == null ? '' : l.qty } : { drugId: d.id, lot: l.lot, exp: l.exp }), qty: v }) : ch.delete(l); upd(); } });
+      return h('tr', h('td', isNar(d) && h('span.tag.nar', '麻薬'), h('b', d.name), ' ' + d.spec), h('td', fmtExp(l.exp)), h('td', l.lot || '—'), h('td.r', l.qty == null ? '未入力' : l.qty + d.unit), h('td', inp), h('td', h('button.btn.g.s', { type: 'button', title: '期限・製造番号の違う箱を足す', onclick: e => { const tr = e.currentTarget.closest('tr'), lo = h('input', { maxLength: 40 }), ex = h('input', { placeholder: '2028.10' }); dialog(d.name + ' ' + d.spec + '：別の箱', [h('div.row', h('label.f', '製造番号', lo), h('label.f', '使用期限', ex))], '行を足す', () => { const x = parseExp(ex.value); if (x === null) throw new Error('使用期限は 2028.10 のように入れてください'); tr.after(mk({ lot: half(lo.value), exp: x, qty: null })); }); } }, '＋箱'))); };
+    (ls.length ? ls : [{ lot: '', exp: '', qty: null }]).forEach(l => rows.push(mk(l))); });
+  btn.onclick = act(async () => { err.textContent = ''; if (!ch.size) { err.textContent = '数えた分だけ、数を入れてください'; return; }
+    const bad = [...ch.values()].find(x => !/^\d{1,5}$/.test(x.qty)); if (bad) { err.textContent = '数は0以上の数字で入れてください（' + bad.qty + '）'; return; }
+    try { const r = await api('api_yk_count', { base: BASE, lines: [...ch.values()] }); S.drugs = r.drugs; toast(r.n + ' 行入れました。前の数と違ったのは ' + r.diff + ' 行です'); go('count'); } catch (e) { err.textContent = e.message; } });
+  m.append(h('p.note', '数えた行だけ入れてください。空のままの行は変わりません。数は箱ではなく、1本・1袋の数です。'), h('div.bar', '拠点', basePick(() => { const n = ch.size; go('count'); if (n) toast('入れかけの ' + n + ' 行は消えました。拠点を変える前に「棚卸を入れる」を押してください', true); })),
+    rows.length ? h('div.tw', h('table', h('tr', ['薬剤', '期限', '製造番号', '今の数', '数えた数', ''].map((t, i) => h(i === 3 ? 'th.r' : 'th', t))), rows)) : h('p.sub', '薬剤がまだありません。'), err, h('div', { style: 'position:sticky;bottom:12px' }, btn));
+}
+/* ===== 6 薬剤の登録 ===== */
+const OPT_FORM = ['', '輸液', '注射', '内服', '坐剤', '外用', 'その他'];
+function drugForm(d, after) {
+  const v = { jobi: true, mins: {}, unit: '', ...d }, f = (k, lab, at) => h('label.f', lab, h('input', { value: v[k] == null ? '' : v[k], oninput: e => { v[k] = e.target.value; }, ...at }));
+  dialog(d && d.id ? '薬剤を直す' : '薬剤を登録', [h('div.row', f('name', '薬品名（箱のとおり）'), f('spec', '規格（例 500mL）')), h('div.row', f('generic', '成分（空なら自動）'), h('label.f', '剤形', h('select', { onchange: e => v.form = e.target.value }, [...new Set([...OPT_FORM, v.form || ''])].map(o => h('option', { value: o, selected: o === (v.form || '') }, o || '—'))))),
+    h('div.row', f('unit', '数える単位（袋・本・錠）'), f('packQty', '1箱の数', { inputMode: 'numeric' }), f('maker', 'メーカー'), f('code', '品番')), h('div.row', f('reg', '規制（麻薬・劇薬）'), f('cat', '区分（棚の分け方）'), f('party', 'いつもの発注先')),
+    h('p', h('label', h('input', { type: 'checkbox', checked: v.jobi, onchange: e => v.jobi = e.target.checked }), ' いつも置く薬（常備薬）')), h('div.row', S.config.bases.map((b, i) => h('label.f', b.name + ' の定数' + (i ? '（麻薬だけ）' : ''), h('input', { inputMode: 'numeric', value: v.mins[b.name] == null ? '' : v.mins[b.name], oninput: e => { v.mins = { ...v.mins, [b.name]: half(e.target.value) }; } })))), f('note', 'メモ')],
+    '保存する', async () => { const r = await api('api_yk_drug_save', { ...v, packQty: half(v.packQty), lots: undefined }); S.drugs = r.drugs; toast('保存しました'); after ? after(r.id) : go('drugs'); });
+}
+function drugs(m) {
+  const file = h('input', { type: 'file', accept: '.csv,.txt,text/csv', hidden: true, onchange: e => { const f = e.target.files[0]; e.target.value = ''; if (f) importCsv(f); } });
+  const xl = h('input', { type: 'file', accept: '.xlsx,.xls,.csv', multiple: true, hidden: true, onchange: e => { const f = [...e.target.files]; e.target.value = ''; if (f.length) importList(f); } });
+  m.append(file, xl, h('div.bar', h('button.btn', { type: 'button', onclick: () => drugForm(null) }, '1つ登録する'), h('button.btn.g', { type: 'button', onclick: () => file.click() }, 'CSV を取り込む'), h('button.btn.g', { type: 'button', onclick: exportCsv }, 'CSV に出す')),
+    h('div.card', h('b', '薬価の一覧（年1〜2回）'), h('p.sub', S.list ? '今の一覧：' + S.list.label + '　' + S.list.n.toLocaleString() + '件　' + S.list.at + ' ' + S.list.by : 'まだ取り込んでいません。厚生労働省の「薬価基準収載品目リスト」（内用薬・注射薬・外用薬・歯科用薬剤の Excel）を入れると、名前の違う同じ成分の薬がほとんど見つかるようになります。'), h('button.btn.g.s', { type: 'button', onclick: () => xl.click() }, 'Excel を選ぶ（4つまとめて選んでください）')),
+    h('h2', '登録してある薬剤（' + S.drugs.length + ' 品）'), S.drugs.length ? h('div.tw', h('table', h('tr', ['薬剤', '成分', '常備', '定数', ''].map(t => h('th', t))), S.drugs.map(d => h('tr', h('td', isNar(d) && h('span.tag.nar', '麻薬'), h('b', d.name), ' ' + d.spec, h('div.sub', [d.maker, d.packQty && '1箱 ' + d.packQty + d.unit, d.note].filter(Boolean).join('　'))), h('td', d.generic || h('span.tag.wa', '未登録')), h('td', kindOf(d)), h('td', Object.entries(d.mins).map(x => x.join(' ')).join('、') || '—'), h('td', h('div.bar', { style: 'margin:0' }, h('button.btn.g.s', { type: 'button', onclick: () => drugForm(d) }, '直す'), h('button.btn.r.s', { type: 'button', onclick: () => dialog('一覧から外しますか', [h('p', d.name + ' ' + d.spec + '。記録は残ります。')], '外す', async () => { S.drugs = (await api('api_yk_drug_save', { id: d.id, remove: true })).drugs; go('drugs'); }, '.r') }, '外す'))))))) : h('p.sub', 'まだありません。'));
+}
+function parseCsv(t) { const R = []; let r = [], c = '', q = false; t = t.replace(/^\uFEFF/, ''); for (let i = 0; i < t.length; i++) { const x = t[i]; if (q) { if (x === '"') { if (t[i + 1] === '"') { c += '"'; i++; } else q = false; } else c += x; } else if (x === '"') q = true; else if (x === ',') { r.push(c); c = ''; } else if (x === '\n') { r.push(c); R.push(r); r = []; c = ''; } else if (x !== '\r') c += x; } if (c || r.length) { r.push(c); R.push(r); } return R.filter(x => x.some(y => y.trim())); }
+async function readText(f) { const b = await f.arrayBuffer(); try { return new TextDecoder('utf-8', { fatal: true }).decode(b); } catch (e) { return new TextDecoder('shift_jis').decode(b); } }
+const COL = { cat: ['区分', 'カテゴリ'], name: ['薬品名', '品名'], generic: ['成分', '成分名'], form: ['剤形'], spec: ['規格', '規格・包装'], packQty: ['入数'], unit: ['単位'], maker: ['メーカー', '区分・メーカー・品番'], code: ['品番'], reg: ['規制'], exp: ['使用期限'], lot: ['製造番号'], qty: ['数', '個数', '在庫数'], min: ['定数'], jobi: ['常備'], party: ['発注先'], note: ['備考'] };
+async function importCsv(f) {
+  let R; try { R = parseCsv(await readText(f)); } catch (e) { return toast('ファイルを読めませんでした', true); }
+  const H = (R[0] || []).map(half), ix = {}; for (const k in COL) ix[k] = H.findIndex(x => COL[k].map(half).includes(x)); if (ix.name < 0) return toast('1行目に「薬品名」の見出しがありません', true);
+  const rows = R.slice(1).map((r, i) => { const o = { no: i + 2, w: [] }; for (const k in ix) o[k] = ix[k] < 0 ? '' : (r[ix[k]] || '').trim(); o.packQty = half(o.packQty); o.qty = half(o.qty); o.min = half(o.min); o.lot = half(o.lot);
+    const e = parseExp(o.exp); if (e === null) o.w.push('期限「' + o.exp + '」が読めない'); else if (!e) o.w.push('期限なし'); o.exp = e || ''; if (/\.\.|…/.test(o.lot)) { o.w.push('製造番号「' + o.lot + '」が途中まで'); o.lot = ''; } else if (!o.lot) o.w.push('製造番号なし'); if (!o.qty) o.w.push('数なし');
+    for (const [k, l] of [['packQty', '入数'], ['qty', '数'], ['min', '定数']]) if (!/^\d{0,5}$/.test(o[k])) { o.w.push(l + '「' + o[k] + '」は数字ではない'); o[k] = ''; } return o; }).filter(o => o.name);
+  rows.forEach(o => { if (!o.lot) return; const s = rows.find(x => x !== o && x.lot === o.lot && (x.name !== o.name || x.spec !== o.spec)); if (s) o.w.push('製造番号が「' + s.name + ' ' + s.spec + '」と同じ'); });
+  const bs = h('select', S.config.bases.map((b, i) => h('option', { value: b.name, selected: !i }, b.name + (i ? '（麻薬の行だけ入れます）' : ''))));
+  dialog('取り込む内容を確かめてください', [h('p', rows.length + ' 行。数が空の行は「未入力」で入るので、あとで棚卸で入れます。もうある薬・製造番号は二重に入りません。'), h('label.f', 'どの拠点の在庫ですか', bs), h('div.tw', { style: 'margin-top:10px' }, h('table', h('tr', ['行', '薬剤', '期限・製造番号', '確かめるところ'].map(t => h('th', t))), rows.map(o => h('tr', h('td', String(o.no)), h('td', o.name + ' ' + o.spec, NOTJOBI.test(o.jobi) && h('span.tag', o.jobi)), h('td', fmtExp(o.exp) + ' ' + o.lot), h('td', o.w.filter(x => x !== '数なし').map(x => h('span.tag.wa', x)))))))], '取り込む', async () => {
+    const use = bs.value === HOME() ? rows : rows.filter(o => /麻薬/.test(o.reg)); if (!use.length) throw new Error(bs.value + ' に入れられるのは麻薬だけです。「規制」が麻薬の行がありません'); let nd = 0, nl = 0, sk = 0; for (let i = 0; i < use.length; i += 200) { const r = await api('api_yk_import', { base: bs.value, rows: use.slice(i, i + 200).map(({ w, no, ...x }) => ({ ...x, jobi: !NOTJOBI.test(x.jobi) })) }); nd += r.newDrugs; nl += r.newLots; sk += r.skipped; S.drugs = r.drugs; }
+    toast('薬剤 ' + nd + ' 品・在庫の行 ' + nl + ' を足しました' + (sk ? '（もうあった ' + sk + ' 行はそのまま）' : '')); go('drugs'); });
+}
+const csvq = x => { x = String(x == null ? '' : x); if (/^[=+\-@]/.test(x)) x = "'" + x; return /[",\n]/.test(x) ? '"' + x.replace(/"/g, '""') + '"' : x; };
+function saveCsv(rows, name) { const a = h('a', { href: URL.createObjectURL(new Blob(['\uFEFF' + rows.map(r => r.map(csvq).join(',')).join('\r\n')], { type: 'text/csv' })), download: name + '_' + today() + '.csv' }); document.body.append(a); a.click(); a.remove(); }
+/** 発注した分（1行＝1品、400日）。だれが頼み、だれが承認し、だれが発注したか */
+async function exportOrders() {
+  const rows = [['発注日時', '発注した人', '拠点', '発注先', '発注書番号', '申請番号', '薬品名', '規格', '数量', '単位', '単価', '金額', '患者ID', '理由', '依頼した人', '申請した人', '承認', '入荷日時']];
+  (await api('api_rinji_list', 400)).items.filter(x => x.order).forEach(x => x.lines.forEach(L => rows.push([x.order.at, x.order.by, x.base, x.party, x.order.docNo, x.no, L.name, L.spec, L.qty, L.unit, L.price, L.price == null ? '' : L.price * L.qty, L.patientId, L.reason, x.requester, x.uname, x.steps.filter(s => s.act === '承認').map(s => s.name + ' ' + s.at).join('／'), x.order.receivedAt])));
+  if (rows.length === 1) return toast('まだ発注がありません'); saveCsv(rows, '臨時薬剤の発注');
+}
+function exportCsv() {
+  const rows = [['拠点', '区分', '薬品名', '成分', '剤形', '規格', '入数', '単位', 'メーカー', '品番', '規制', '使用期限', '製造番号', '数', '定数', '常備', '発注先', '備考']];
+  S.config.bases.forEach(b => S.drugs.filter(d => storesOf(d).includes(b.name)).forEach(d => { const ls = lotsOf(d, b.name); (ls.length ? ls : d.mins[b.name] != null || d.counted.includes(b.name) ? [{ exp: '', lot: '', qty: 0 }] : []).forEach(l => rows.push([b.name, d.cat, d.name, d.generic, d.form, d.spec, d.packQty, d.unit, d.maker, d.code, d.reg, l.exp, l.lot, l.qty, d.mins[b.name], kindOf(d), d.party, d.note])); }));
+  saveCsv(rows, '薬剤在庫');
+}
+/** 薬価の一覧（Excel）。見出しの行を探して、品名・成分名・コード・規格・メーカー・薬価を取る */
+function listRows(aoa) {
+  const n = s => half(s).replace(/\s/g, ''), hi = aoa.slice(0, 30).findIndex(r => r && r.some(c => n(c) === '品名') && r.some(c => /成分名/.test(n(c)))); if (hi < 0) return [];
+  const H = aoa[hi].map(n), at = re => H.findIndex(x => re.test(x)), c = [at(/^品名$/), at(/成分名/), at(/コード/), at(/^規格/), at(/メーカー/), at(/^薬価$/)];
+  return aoa.slice(hi + 1).filter(r => r && half(r[c[0]])).map(r => c.map(i => i < 0 ? '' : half(r[i])));
+}
+async function importList(files) {
+  toast('読んでいます…'); try {
+    if (!window.XLSX) await new Promise((ok, ng) => document.head.append(h('script', { src: 'https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js', integrity: 'sha384-vtjasyidUo0kW94K5MXDXntzOJpQgBKXmE7e2Ga4LG0skTTLeBi97eFAXsqewJjw', crossOrigin: 'anonymous', onload: ok, onerror: () => ng(new Error('Excel を読む部品を読み込めませんでした。通信を確かめてください')) })));
+    let rows = []; const per = []; for (const f of files) { const wb = XLSX.read(/\.csv$/i.test(f.name) ? await readText(f) : await f.arrayBuffer(), { type: /\.csv$/i.test(f.name) ? 'string' : 'array' }); let k = []; wb.SheetNames.forEach(s => { k = k.concat(listRows(XLSX.utils.sheet_to_json(wb.Sheets[s], { header: 1, raw: false, defval: '' }))); }); per.push([f.name, k.length]); rows = rows.concat(k); }
+    if (!rows.length) throw new Error('「品名」「成分名」の見出しが見つかりませんでした。薬価基準収載品目リストの Excel か確かめてください');
+    dialog('薬価の一覧を入れ替えますか', [h('ul', per.map(p => h('li', p[0] + '：' + p[1].toLocaleString() + ' 件' + (p[1] ? '' : '（読めませんでした）')))), h('p.note.wa', '前の一覧は、今回の内容にまるごと入れ替わります。内用薬・注射薬・外用薬・歯科用薬剤をまとめて選んだか確かめてください。')], '入れ替える', async () => {
+      const b = uid(); for (let i = 0; i < rows.length; i += 500) { await api('api_yk_list_put', b, rows.slice(i, i + 500)); toast('送っています… ' + Math.min(100, Math.round((i + 500) / rows.length * 100)) + '%'); }
+      const r = await api('api_yk_list_done', b, rows.length, files.map(f => f.name).join('、')); S.list = r.list; S.drugs = r.drugs; toast(r.list.n.toLocaleString() + ' 件に入れ替えました。成分が分からない薬剤：' + r.noGeneric + ' 品'); go('drugs'); });
+  } catch (e) { toast(e.message, true); }
+}
+/* ===== 7 設定 ===== */
+function conf_(x) { return JSON.parse(JSON.stringify(x)); }
+function confDraw(m, C, staff) {
+  const re = () => { m.replaceChildren(); confDraw(m, C, staff); }, i = (o, k, lab) => h('label.f', lab, h('input', { value: o[k] || '', oninput: e => o[k] = e.target.value })), err = h('p.err', { role: 'alert' });
+  m.append(h('h2', '発注・在庫の担当（診療事務）'), h('div.card', h('p.sub', '在庫を入れる・発注書を出す人。理事とシステムの人は、選ばなくてもできます。'), h('div.row', S.users.map(u => h('label', h('input', { type: 'checkbox', checked: staff.has(u.id.toLowerCase()), onchange: e => e.target.checked ? staff.add(u.id.toLowerCase()) : staff.delete(u.id.toLowerCase()) }), ' ' + u.name)))),
+    h('h2', '拠点ごとの承認をする先生'), h('div.card', h('p.sub', '申請は、薬を使う拠点の先生 → 理事長 の順に回ります。急ぎは理事長に直通です。' + (S.me.riji ? '' : '変えられるのは理事だけです。')),
+      h('div.row', C.bases.filter(b => S.config.bases.some(x => x.name === b.name)).map(b => h('label.f', b.name, h('select', { disabled: !S.me.riji, onchange: e => { C.doctors[b.name] = e.target.value; } }, h('option', { value: '' }, 'まだ決めていません'), S.users.map(u => h('option', { value: u.id, selected: u.id === C.doctors[b.name] }, u.name)))))),
+      Object.values(S.doctors).filter(d => !d.mm).map(d => h('p.note.wa', d.name + ' さんは Mattermost のユーザー名が入っていないため、申請のお知らせが届きません。ポータルの「ユーザー管理」で入れてください。'))),
+    h('h2', '拠点と、発注書の差出人'), ...C.bases.map((b, k) => h('div.card', h('div.row', i(b, 'name', '拠点'), i(b.from, 'name', '差出人の名前' + (k ? '（空なら ' + C.bases[0].name + ' と同じ）' : '')), i(b.from, 'dept', '部署')), h('div.row', i(b.from, 'address', '住所'), i(b.from, 'tel', 'TEL'), i(b.from, 'fax', 'FAX')))),
+    h('button.btn.g.s', { type: 'button', onclick: () => { C.bases.push({ name: '', from: {} }); re(); } }, '＋ 拠点を足す'),
+    h('h2', '発注先（卸）'), ...C.parties.map((p, k) => h('div.card', h('div.row', i(p, 'name', '名前'), i(p, 'tel', 'TEL'), i(p, 'fax', 'FAX')), h('div.row', i(p, 'address', '住所')), h('button.btn.r.s', { type: 'button', onclick: () => { C.parties.splice(k, 1); re(); } }, '消す'))),
+    h('button.btn.g.s', { type: 'button', onclick: () => { C.parties.push({}); re(); } }, '＋ 発注先を足す'), err, h('div.bar', h('button.btn', { type: 'button', onclick: act(async () => { err.textContent = ''; try { await api('api_yk_config_save', { ...C, staff: [...staff] }); await reload(); toast('保存しました'); go('conf'); } catch (e) { err.textContent = e.message; } }) }, '設定を保存する')));
+}
+function conf(m) { confDraw(m, { ...conf_(S.config), doctors: Object.fromEntries(S.config.bases.map(b => [b.name, (S.doctors[b.name] || {}).id || ''])) }, new Set(S.staffIds.map(x => x.toLowerCase()))); }
+/* ===== はじめ ===== */
+if (IS_TEST) { $('test').hidden = false; document.title = '【試し用】' + document.title; }
+if (TOKEN) boot().catch(e => showLogin(TOKEN ? e.message : $('lerr').textContent)); else showLogin();
+</script>
+</body>
+</html>
