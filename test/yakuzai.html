@@ -23,6 +23,7 @@ nav button{border:0;background:none;padding:10px 12px;min-height:44px;white-spac
 nav button[aria-current=page]{color:var(--ac);border-color:var(--ac)}
 .n{display:inline-block;min-width:20px;padding:0 6px;border-radius:10px;background:var(--ng);color:#fff;font-size:12px;line-height:20px;text-align:center;margin-left:5px}
 @media (prefers-color-scheme:dark){.n{color:#1b2123}}
+#roles{display:flex;flex-wrap:wrap;gap:6px;justify-content:center;padding:4px 8px 6px}#roles:empty{display:none}#roles button{font:inherit;font-size:14px;min-height:36px;padding:4px 12px;border:1px solid #fff;border-radius:8px;background:transparent;color:#fff;cursor:pointer}#roles button[aria-pressed=true]{background:#fff;color:#a3181f}#roles button:disabled{opacity:.6}#roles button:focus-visible{outline:3px solid #ffd54a;outline-offset:2px}
 #test{background:#a3181f;color:#fff;text-align:center;font-weight:700;font-size:14px;padding:4px}
 main{padding-top:18px;padding-bottom:80px}
 h2{font-size:17px;margin:26px 0 8px}
@@ -91,7 +92,7 @@ dialog::backdrop{background:#0007}
 </style>
 </head>
 <body>
-<div id="test" hidden>試し用（本番ではありません）</div>
+<div id="test" hidden>試し用（本番ではありません）<div id="roles" role="group" aria-label="役割を選んで入る"></div></div>
 <section id="login" hidden>
   <h1 style="font-size:22px">臨時薬剤・在庫</h1>
   <p class="sub">申請・タスク・日報と同じ ID・PW で入ります。</p>
@@ -196,7 +197,7 @@ function stock(d, b) { const c = lotsOf(d, b).filter(l => l.qty != null); if (c.
 const LAST = '在庫限り', isLast = d => !d.jobi && (d.cat || '').startsWith(LAST), kindOf = d => d.jobi ? '常備' : isLast(d) ? LAST : '臨時', NOTJOBI = /臨時|在庫限り|いいえ|×/;
 const need = (d, b) => { const q = stock(d, b), m = d.mins[at(d, b)]; return d.jobi && m != null && q != null && q < m; };
 /* ===== ログイン ===== */
-function showLogin(msg) { TOKEN = ''; store.set(TK, null); $('app').hidden = true; $('login').hidden = false; $('lerr').textContent = msg || ''; if ($('dlg').open) $('dlg').close(); $('lid').focus(); }
+function showLogin(msg) { TOKEN = ''; store.set(TK, null); $('app').hidden = true; $('login').hidden = false; $('lerr').textContent = msg || ''; if ($('dlg').open) $('dlg').close(); $('lid').focus(); if (IS_TEST) drawRoles(); }
 $('lf').onsubmit = async ev => {
   ev.preventDefault(); const b = ev.target.querySelector('button'); b.disabled = true; $('lerr').textContent = '';
   try {
@@ -211,7 +212,7 @@ const items = async () => (await api('api_rinji_list', 60)).items.map(x => ({ ..
 async function boot() {
   S = await api('api_yk_load'); ITEMS = await items();
   if (!S.config.bases.some(b => b.name === BASE)) BASE = S.config.bases[0].name;
-  $('login').hidden = true; $('app').hidden = false; $('who').textContent = S.me.name + ' さん'; go(V);
+  $('login').hidden = true; $('app').hidden = false; $('who').textContent = S.me.name + ' さん'; if (!VIEWS.some(v => v[0] === V && v[2]())) V = 'find'; go(V); drawRoles();
 }
 /* ===== 画面の切り替え ===== */
 const VIEWS = [['find', '在庫をさがす', () => true], ['ask', '臨時薬を申請', () => S.me.canAsk], ['list', '承認・発注', () => true], ['move', '出し入れ', () => S.me.staff],
@@ -538,8 +539,19 @@ function confDraw(m, C, staff) {
     h('button.btn.g.s', { type: 'button', onclick: () => { C.parties.push({}); re(); } }, '＋ 発注先を足す'), err, h('div.bar', h('button.btn', { type: 'button', onclick: act(async () => { err.textContent = ''; try { await api('api_yk_config_save', { ...C, staff: [...staff] }); await reload(); toast('保存しました'); go('conf'); } catch (e) { err.textContent = e.message; } }) }, '設定を保存する')));
 }
 function conf(m) { confDraw(m, { ...conf_(S.config), doctors: Object.fromEntries(S.config.bases.map(b => [b.name, (S.doctors[b.name] || {}).id || ''])) }, new Set(S.staffIds.map(x => x.toLowerCase()))); }
+/* ===== 試し用の役割ボタン（組み立てのとき、試し用の画面だけに人が入る。本番の画面は空のまま） ===== */
+const ROLES = [["jimucho", "理事", "事務長。代わりの承認・設定"], ["rijicho", "理事長", "最後の承認・急ぎの承認"], ["ishi", "医師（金城町の先生）", "申請・金城町の承認・成分の確認"], ["kanri", "医師（前田の先生）", "申請・前田の承認・成分の確認"], ["kango", "事務", "申請・発注書・出し入れ・棚卸"], ["system", "システム", "設定"]];
+function drawRoles() {
+  if (!IS_TEST) return;
+  $('roles').replaceChildren(...ROLES.map(([id, label, note]) => h('button', { type: 'button', title: note, 'aria-pressed': String(!!TOKEN && !!S && S.me.id === id), onclick: async () => {
+    const bs = [...$('roles').children]; bs.forEach(b => b.disabled = true);
+    try { const r = await rpc('api_login', id, 'test1234'); if (!r.ok) throw new Error(r.message); if ($('dlg').open) $('dlg').close(); A = null; M = null; TOKEN = r.token; store.set(TK, TOKEN); await boot(); }
+    catch (e) { toast('「' + label + '」で入れませんでした：' + e.message, true); }
+    drawRoles();
+  } }, label)));
+}
 /* ===== はじめ ===== */
-if (IS_TEST) { $('test').hidden = false; document.title = '【試し用】' + document.title; }
+if (IS_TEST) { $('test').hidden = false; document.title = '【試し用】' + document.title; drawRoles(); }
 if (TOKEN) boot().catch(e => showLogin(TOKEN ? e.message : $('lerr').textContent)); else showLogin();
 </script>
 </body>
